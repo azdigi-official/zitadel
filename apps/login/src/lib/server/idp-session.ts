@@ -1,6 +1,7 @@
 import "server-only";
 
 import { completeFlowOrGetUrl } from "@/lib/actions/flow";
+import { isOtpFirstOrg } from "@/lib/azdigi/org-lookup";
 import { getServiceConfig } from "@/lib/server/service-url";
 import { createSessionForIdpAndUpdateCookie } from "@/lib/server/session-cookie";
 import { checkEmailVerification, checkMFAFactors } from "@/lib/server/verify-helper";
@@ -75,6 +76,8 @@ export async function createNewSessionFromIdpIntent(command: CreateNewSessionCom
     authMethods || [], // Pass empty array if no auth methods
     command.organization,
     command.requestId,
+    // AZDIGI: after Google, a customer's email / SMS code channels are not asked for (lib/server/mfa-helper.ts)
+    { otpFirstOrg: await isOtpFirstOrg(serviceConfig, userResponse.user.details?.resourceOwner) },
   );
 
   if (mfaFactorCheck?.redirect) {

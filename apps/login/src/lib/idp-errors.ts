@@ -12,6 +12,8 @@ const KNOWN_IDP_ERRORS = new Set([
   "validation_failed",
   "missing_organization",
   "external_idp_taken",
+  // AZDIGI: a locked or deactivated account (shown as a translated message, lib/actions/idp-intent.ts)
+  "account_locked",
 ]);
 
 export function isKnownIdpError(code: string | undefined): code is string {

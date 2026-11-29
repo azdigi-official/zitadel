@@ -7,6 +7,10 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 // Mock all the dependencies
 vi.mock("@/lib/azdigi/org-lookup", () => ({ isOtpFirstOrg: vi.fn(async () => false) }));
+// AZDIGI: org pinning, the creation refusal and marking the email verified have their own tests
+// (lib/azdigi/idp-org.test.ts, idp-email.test.ts); here they are wired with neutral defaults set in beforeEach.
+vi.mock("@/lib/azdigi/idp-org", () => ({ idpTargetOrg: vi.fn(), idpCreationRefusal: vi.fn() }));
+vi.mock("@/lib/azdigi/idp-email", () => ({ verifyEmailFromIdp: vi.fn() }));
 vi.mock("next/headers", () => ({
   headers: vi.fn(),
 }));
@@ -91,6 +95,9 @@ describe("processIDPCallback", () => {
   let mockGetBindingIdCookie: any;
   let mockListAuthenticationMethodTypes: any;
   let mockCheckUserVerification: any;
+  let mockIdpTargetOrg: any;
+  let mockIdpCreationRefusal: any;
+  let mockVerifyEmailFromIdp: any;
 
   const browserBindingId = "fp123";
   // assigned in beforeEach: the flowFingerprint proof needs the signing secret
@@ -180,6 +187,15 @@ describe("processIDPCallback", () => {
     const { getSessionCookieById } = await import("@/lib/server/cookies");
     const { getBindingIdCookie } = await import("@/lib/server/fingerprint");
     const { checkUserVerification } = await import("@/lib/server/verify-helper");
+    const { idpTargetOrg, idpCreationRefusal } = await import("@/lib/azdigi/idp-org");
+    const { verifyEmailFromIdp } = await import("@/lib/azdigi/idp-email");
+    mockIdpTargetOrg = vi.mocked(idpTargetOrg);
+    mockIdpCreationRefusal = vi.mocked(idpCreationRefusal);
+    mockVerifyEmailFromIdp = vi.mocked(verifyEmailFromIdp);
+    // the requested org when it is a customer org (as in these tests), else the registration org
+    mockIdpTargetOrg.mockImplementation(async (_cfg: unknown, requested?: string) => requested ?? "customers-org");
+    mockIdpCreationRefusal.mockResolvedValue(null);
+    mockVerifyEmailFromIdp.mockResolvedValue(false);
 
     // Setup mocks
     mockHeaders = vi.mocked(headers);
@@ -1125,72 +1141,67 @@ describe("processIDPCallback", () => {
       expect(result.redirect).toBe("https://app.example.com/success");
     });
 
-    test("should resolve organization from username domain", async () => {
+    test("AZDIGI: never discovers an org from the username's domain", async () => {
       mockRetrieveIDPIntent.mockResolvedValue({
         ...defaultIntent,
         userId: undefined,
-        addHumanUser: {
-          ...defaultIntent.addHumanUser,
-          username: "user@example.com",
-        },
-      });
-      mockGetOrgsByDomain.mockResolvedValue({
-        result: [{ id: "org-from-domain" }],
-      });
-      mockGetLoginSettings.mockResolvedValue({
-        allowDomainDiscovery: true,
+        addHumanUser: { ...defaultIntent.addHumanUser, username: "user@example.com" },
       });
       mockCreateUser.mockResolvedValue({ id: "newuser123" });
 
-      await processIDPCallback({
-        ...defaultParams,
-        organization: undefined,
-      });
+      await processIDPCallback({ ...defaultParams, organization: undefined });
 
-      expect(mockGetOrgsByDomain).toHaveBeenCalledWith({
-        serviceConfig: { baseUrl: "https://api.example.com" },
-        domain: "example.com",
-      });
+      expect(mockGetOrgsByDomain).not.toHaveBeenCalled();
       expect(mockCreateUser).toHaveBeenCalledWith({
         serviceConfig: { baseUrl: "https://api.example.com" },
-        request: expect.objectContaining({
-          organizationId: "org-from-domain",
-        }),
+        request: expect.objectContaining({ organizationId: "customers-org" }),
       });
     });
 
-    test("should fallback to default organization when not resolved", async () => {
+    test("AZDIGI: creates the account in the customer org, never the default org, when the request names none", async () => {
       mockGetDefaultOrg.mockResolvedValue({ id: "default-org" });
       mockCreateUser.mockResolvedValue({ id: "newuser123" });
 
-      await processIDPCallback({
-        ...defaultParams,
-        organization: undefined,
-      });
+      await processIDPCallback({ ...defaultParams, organization: undefined });
 
-      expect(mockGetDefaultOrg).toHaveBeenCalledWith({
-        serviceConfig: { baseUrl: "https://api.example.com" },
-      });
+      expect(mockGetDefaultOrg).not.toHaveBeenCalled();
+      expect(mockIdpTargetOrg).toHaveBeenCalledWith({ baseUrl: "https://api.example.com" }, undefined);
       expect(mockCreateUser).toHaveBeenCalledWith({
         serviceConfig: { baseUrl: "https://api.example.com" },
-        request: expect.objectContaining({
-          organizationId: "default-org",
-        }),
+        request: expect.objectContaining({ organizationId: "customers-org" }),
       });
     });
 
     test("should return error when no organization context can be determined", async () => {
-      mockGetDefaultOrg.mockResolvedValue(null);
+      mockIdpTargetOrg.mockResolvedValue(undefined);
 
       const result = await processIDPCallback({
         ...defaultParams,
         organization: undefined,
       });
 
-      expect(mockGetDefaultOrg).toHaveBeenCalled();
       expect(mockCreateUser).not.toHaveBeenCalled();
       expect(result.redirect).toContain("/idp/google/failure");
       expect(result.redirect).toContain("error=no_organization_context");
+    });
+
+    test("AZDIGI: refuses to create an account for an address the provider did not verify or one already in use", async () => {
+      for (const reason of ["email_unverified", "email_taken"]) {
+        mockCreateUser.mockClear();
+        mockIdpCreationRefusal.mockResolvedValue(reason);
+
+        const result = await processIDPCallback(defaultParams);
+
+        expect(mockIdpCreationRefusal).toHaveBeenLastCalledWith({
+          serviceConfig: { baseUrl: "https://api.example.com" },
+          organizationId: "org123",
+          email: "test@example.com",
+          emailVerified: true,
+        });
+        expect(mockCreateUser).not.toHaveBeenCalled();
+        expect(result.redirect).toContain("/idp/google/account-not-found");
+        expect(result.redirect).toContain(`reason=${reason}`);
+      }
     });
 
     test("should return error redirect when user creation fails", async () => {
@@ -1324,10 +1335,10 @@ describe("processIDPCallback", () => {
         organization: undefined,
       });
 
-      expect(mockGetDefaultOrg).toHaveBeenCalled();
+      expect(mockGetDefaultOrg).not.toHaveBeenCalled();
       expect(mockCreateUser).not.toHaveBeenCalled();
       expect(result.redirect).toContain("/idp/google/complete-registration");
-      expect(result.redirect).toContain("organization=default-org");
+      expect(result.redirect).toContain("organization=customers-org");
     });
   });
 
@@ -1367,54 +1378,41 @@ describe("processIDPCallback", () => {
       expect(params.get("flowFingerprint")).toBe(defaultParams.flowFingerprint);
     });
 
-    test("should fallback to default organization for registration", async () => {
+    test("AZDIGI: registers in the customer org, never the default org or a discovered one", async () => {
       mockGetDefaultOrg.mockResolvedValue({ id: "default-org" });
-
-      const result = await processIDPCallback({
-        ...defaultParams,
-        organization: undefined,
+      mockRetrieveIDPIntent.mockResolvedValue({
+        ...defaultIntent,
+        userId: undefined,
+        addHumanUser: { ...defaultIntent.addHumanUser, username: "user@example.com" },
       });
 
-      expect(mockGetDefaultOrg).toHaveBeenCalled();
+      const result = await processIDPCallback({ ...defaultParams, organization: undefined });
+
+      expect(mockGetDefaultOrg).not.toHaveBeenCalled();
+      expect(mockGetOrgsByDomain).not.toHaveBeenCalled();
       expect(result.redirect).toContain("/idp/google/complete-registration");
-      expect(result.redirect).toContain("organization=default-org");
+      expect(result.redirect).toContain("organization=customers-org");
     });
 
     test("should redirect to registration failed when no organization context available", async () => {
-      mockGetDefaultOrg.mockResolvedValue(null);
+      mockIdpTargetOrg.mockResolvedValue(undefined);
 
       const result = await processIDPCallback({
         ...defaultParams,
         organization: undefined,
       });
 
-      expect(mockGetDefaultOrg).toHaveBeenCalled();
       expect(result.redirect).toContain("/idp/google/registration-failed");
       expect(result.redirect).toContain("id=intent123");
     });
 
-    test("should resolve organization from domain for registration", async () => {
-      mockRetrieveIDPIntent.mockResolvedValue({
-        ...defaultIntent,
-        userId: undefined,
-        addHumanUser: {
-          ...defaultIntent.addHumanUser,
-          username: "user@example.com",
-        },
-      });
-      mockGetOrgsByDomain.mockResolvedValue({
-        result: [{ id: "org-from-domain" }],
-      });
-      mockGetLoginSettings.mockResolvedValue({
-        allowDomainDiscovery: true,
-      });
+    test("AZDIGI: the registration form is not offered when creating the account is refused", async () => {
+      mockIdpCreationRefusal.mockResolvedValue("email_taken");
 
-      const result = await processIDPCallback({
-        ...defaultParams,
-        organization: undefined,
-      });
+      const result = await processIDPCallback(defaultParams);
 
-      expect(result.redirect).toContain("organization=org-from-domain");
+      expect(result.redirect).toContain("/idp/google/account-not-found");
+      expect(result.redirect).toContain("reason=email_taken");
     });
   });
 
@@ -1433,6 +1431,93 @@ describe("processIDPCallback", () => {
       expect(result.redirect).toContain("id=intent123");
       expect(result.redirect).toContain("requestId=req123");
       expect(result.redirect).toContain("organization=org123");
+    });
+  });
+
+  describe("AZDIGI: Google sign-in for customers", () => {
+    const autoLinkByEmail = () => {
+      mockRetrieveIDPIntent.mockResolvedValue({ ...defaultIntent, userId: undefined });
+      mockGetIDPByID.mockResolvedValue({
+        ...defaultIdp,
+        config: { options: { ...defaultIdp.config.options, autoLinking: AutoLinkingOption.EMAIL, isLinkingAllowed: true } },
+      });
+    };
+
+    test("a returning user's address is marked verified from the provider before the session is created", async () => {
+      const order: string[] = [];
+      mockVerifyEmailFromIdp.mockImplementation(async () => (order.push("verify"), true));
+      mockCreateNewSessionFromIdpIntent.mockImplementation(
+        async () => (order.push("session"), { redirect: "https://app.example.com/success" }),
+      );
+
+      await processIDPCallback(defaultParams);
+
+      expect(mockVerifyEmailFromIdp).toHaveBeenCalledWith({
+        serviceConfig: { baseUrl: "https://api.example.com" },
+        userId: "user123",
+        providerEmail: "test@example.com",
+        providerEmailVerified: true,
+      });
+      expect(order).toEqual(["verify", "session"]);
+    });
+
+    test("auto-linking only searches the customer org the sign-in belongs to, and marks the linked address verified", async () => {
+      autoLinkByEmail();
+      mockIdpTargetOrg.mockResolvedValue("customers-org");
+      mockListUsers.mockResolvedValue({ result: [{ userId: "found123", details: { resourceOwner: "customers-org" } }] });
+
+      const result = await processIDPCallback({ ...defaultParams, organization: undefined });
+
+      expect(mockListUsers).toHaveBeenCalledWith({
+        serviceConfig: { baseUrl: "https://api.example.com" },
+        email: "test@example.com",
+        organizationId: "customers-org",
+      });
+      expect(mockVerifyEmailFromIdp).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: "found123", providerEmailVerified: true }),
+      );
+      expect(result.redirect).toBe("https://app.example.com/success");
+    });
+
+    test("an address the provider did not verify is neither auto-linked nor marked verified", async () => {
+      autoLinkByEmail();
+      mockRetrieveIDPIntent.mockResolvedValue({
+        ...defaultIntent,
+        userId: undefined,
+        addHumanUser: {
+          ...defaultIntent.addHumanUser,
+          email: { email: "test@example.com", verification: { case: "isVerified", value: false } },
+        },
+      });
+
+      await processIDPCallback(defaultParams);
+
+      expect(mockListUsers).not.toHaveBeenCalled();
+      expect(mockAddIDPLink).not.toHaveBeenCalled();
+      expect(mockVerifyEmailFromIdp).not.toHaveBeenCalled();
+    });
+
+    test("a locked account gets the lock message instead of Zitadel's raw error", async () => {
+      mockCreateNewSessionFromIdpIntent.mockRejectedValue(
+        new Error("[failed_precondition] Errors.User.Locked (COMMAND-SF3fg)"),
+      );
+
+      const result = await processIDPCallback(defaultParams);
+
+      expect(result.redirect).toContain("/idp/google/failure");
+      expect(result.redirect).toContain("error=account_locked");
+      expect(result.redirect).not.toContain("Errors.User");
+    });
+
+    test("a locked account found by auto-linking gets the lock message too", async () => {
+      autoLinkByEmail();
+      mockListUsers.mockResolvedValue({ result: [{ userId: "found123", details: { resourceOwner: "org123" } }] });
+      mockCreateNewSessionFromIdpIntent.mockRejectedValue(new Error("Errors.User.Locked"));
+
+      const result = await processIDPCallback(defaultParams);
+
+      expect(result.redirect).toContain("/idp/google/failure");
+      expect(result.redirect).toContain("error=account_locked");
     });
   });
 

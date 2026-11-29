@@ -867,6 +867,47 @@ describe("checkMFAFactors", () => {
   });
 });
 
+describe("checkMFAFactors after a sign-in with Google in an OTP-first organisation (AZDIGI)", () => {
+  const google = { factors: { user: { loginName: "a@b.c", organizationId: "o1" }, intent: { verifiedAt: {} } } } as any;
+  const otpFirst = { otpFirstOrg: true };
+
+  it("does not ask for an emailed or texted code", async () => {
+    const res = await checkMFAFactors(
+      {} as any,
+      google,
+      undefined,
+      [AuthenticationMethodType.OTP_EMAIL, AuthenticationMethodType.OTP_SMS],
+      undefined,
+      undefined,
+      otpFirst,
+    );
+    expect(res).toBeUndefined();
+  });
+
+  it("still asks for the TOTP or security key the customer set up", async () => {
+    const totp = await checkMFAFactors(
+      {} as any,
+      google,
+      undefined,
+      [AuthenticationMethodType.OTP_EMAIL, AuthenticationMethodType.TOTP],
+      undefined,
+      undefined,
+      otpFirst,
+    );
+    expect(totp).toEqual({ redirect: expect.stringContaining("/otp/time-based?") });
+    const u2f = await checkMFAFactors(
+      {} as any,
+      google,
+      undefined,
+      [AuthenticationMethodType.OTP_EMAIL, AuthenticationMethodType.U2F],
+      undefined,
+      undefined,
+      otpFirst,
+    );
+    expect(u2f).toEqual({ redirect: expect.stringContaining("/u2f?") });
+  });
+});
+
 describe("checkMFAFactors in an OTP-first organisation (AZDIGI)", () => {
   const session = {
     factors: { user: { loginName: "a@b.c", organizationId: "o1" }, password: { verifiedAt: {} } },

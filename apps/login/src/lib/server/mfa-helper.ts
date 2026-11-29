@@ -27,7 +27,9 @@ export async function checkMFAFactors(
   // customer picks Zalo/SMS as the code channel) are delivery channels, not second factors the user chose: after a
   // password they are not demanded. Otherwise a customer who once picked Zalo would be sent to /otp/sms on every
   // password sign-in, also when the phone channel is switched off and no code can arrive there.
-  if (options?.otpFirstOrg && session.factors?.password?.verifiedAt) {
+  // The same after a sign-in with an external provider (Google, #83): only a TOTP / security key the user set up is
+  // asked for, never an emailed or texted code.
+  if (options?.otpFirstOrg && (session.factors?.password?.verifiedAt || session.factors?.intent?.verifiedAt)) {
     availableMultiFactors = availableMultiFactors?.filter(
       (m) => m !== AuthenticationMethodType.OTP_EMAIL && m !== AuthenticationMethodType.OTP_SMS,
     );
