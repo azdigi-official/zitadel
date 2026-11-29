@@ -18,7 +18,14 @@ export async function generateMetadata(): Promise<Metadata> {
 
 export default async function Page(props: { searchParams: Promise<Record<string | number | symbol, string | undefined>> }) {
   const searchParams = await props.searchParams;
-  const { organization, postErrorRedirectUrl } = searchParams;
+  const { organization, postErrorRedirectUrl, reason } = searchParams;
+  // AZDIGI: why no account was created from the provider's identity (lib/azdigi/idp-org.ts idpCreationRefusal)
+  const infoKey =
+    reason === "email_taken"
+      ? "accountNotFound.emailTaken"
+      : reason === "email_unverified"
+        ? "accountNotFound.emailUnverified"
+        : "accountNotFound.info";
 
   const _headers = await headers();
   const { serviceConfig } = getServiceConfig(_headers);
@@ -45,7 +52,7 @@ export default async function Page(props: { searchParams: Promise<Record<string 
 
         <div className="w-full">
           <Alert type={AlertType.INFO}>
-            <Translated i18nKey="accountNotFound.info" namespace="idp" />
+            <Translated i18nKey={infoKey} namespace="idp" />
           </Alert>
         </div>
 

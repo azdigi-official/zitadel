@@ -255,6 +255,32 @@ describe("assertSessionSatisfiesPolicy details", () => {
     ).toBe(true);
   });
 
+  test("a sign-in with Google does not get past a TOTP or security key the customer set up (#83)", () => {
+    const google = () => {
+      const s = session("user");
+      s.factors.intent = { verifiedAt: at };
+      return s;
+    };
+    const verdict = (sess: any, registeredMethods: M[]) =>
+      assertSessionSatisfiesPolicy({ session: sess, loginSettings: customers, otpFirstOrg: true, registeredMethods });
+
+    // nothing strong set up (an email code is a channel, not a factor the user chose): Google alone is enough
+    expect(verdict(google(), [M.OTP_EMAIL]).ok).toBe(true);
+    // a TOTP or a security key set up: Google alone is refused and the login asks for it
+    expect(verdict(google(), [M.OTP_EMAIL, M.TOTP])).toEqual({ ok: false, reason: "second-factor-missing", next: "mfa" });
+    expect(verdict(google(), [M.U2F]).ok).toBe(false);
+    // Google + that factor is accepted
+    const withTotp = google();
+    withTotp.factors.totp = { verifiedAt: at };
+    expect(verdict(withTotp, [M.OTP_EMAIL, M.TOTP]).ok).toBe(true);
+    // an emailed code after Google does not stand in for the TOTP
+    const withCode = google();
+    withCode.factors.otpEmail = { verifiedAt: at };
+    expect(verdict(withCode, [M.OTP_EMAIL, M.TOTP]).ok).toBe(false);
+    // registered methods unknown: refuse rather than guess
+    expect(verdict(google(), undefined as any).ok).toBe(false);
+  });
+
   test("U2F (webAuthN without user verification) is a second factor, not a first one", () => {
     const u2fOnly = session("user");
     u2fOnly.factors.webAuthN = { verifiedAt: at, userVerified: false };

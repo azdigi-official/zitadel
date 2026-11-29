@@ -1,6 +1,9 @@
 "use server";
 
 import { enrolmentAuthorizationError } from "@/lib/azdigi/enrolment-guard";
+import { verifyEmailFromIdp } from "@/lib/azdigi/idp-email";
+import { idpCreationRefusal, idpTargetOrg } from "@/lib/azdigi/idp-org";
+import { isLockedMessage } from "@/lib/azdigi/lockout";
 import { getSessionCookieById } from "@/lib/server/cookies";
 import { getBindingIdCookie } from "@/lib/server/fingerprint";
 import { isClassifiedError } from "@/lib/server/grpc/interceptors/error-classification";
@@ -13,10 +16,7 @@ import { getServiceConfig } from "@/lib/server/service-url";
 import {
   addIDPLink,
   createUser,
-  getDefaultOrg,
   getIDPByID,
-  getLoginSettings,
-  getOrgsByDomain,
   getSession,
   getUserByID,
   listUsers,
@@ -38,8 +38,6 @@ import { getTranslations } from "next-intl/server";
 import { headers } from "next/headers";
 
 const logger = createLogger("idp-intent");
-
-const ORG_SUFFIX_REGEX = /(?<=@)(.+)/;
 
 type IDPIntentResult = Awaited<ReturnType<typeof retrieveIDPIntent>>;
 
@@ -190,33 +188,15 @@ function buildUpdateUserRequest(intent: IDPIntentResult, userId: string): Update
 
 async function resolveOrganizationForUser({
   organization,
-  createUserData,
   serviceConfig,
 }: {
   organization?: string;
   createUserData?: ResolvedCreateUser;
   serviceConfig: ServiceConfig;
 }): Promise<string | undefined> {
-  if (organization) return organization;
-
-  if (createUserData?.username && ORG_SUFFIX_REGEX.test(createUserData.username)) {
-    const matched = ORG_SUFFIX_REGEX.exec(createUserData.username);
-    const suffix = matched?.[1] ?? "";
-
-    const orgs = await getOrgsByDomain({ serviceConfig, domain: suffix });
-    const orgToCheckForDiscovery = orgs.result && orgs.result.length === 1 ? orgs.result[0].id : undefined;
-
-    if (orgToCheckForDiscovery) {
-      const orgLoginSettings = await getLoginSettings({ serviceConfig, organization: orgToCheckForDiscovery });
-      if (orgLoginSettings?.allowDomainDiscovery) {
-        return orgToCheckForDiscovery;
-      }
-    }
-  }
-
-  // Fallback to default organization if no org was resolved through discovery
-  const defaultOrg = await getDefaultOrg({ serviceConfig });
-  return defaultOrg?.id;
+  // AZDIGI: accounts from an external sign-in only ever land in a customer org, never the default (operators') org
+  // that upstream falls back to, nor an org found by domain discovery (lib/azdigi/idp-org.ts)
+  return idpTargetOrg(serviceConfig, organization);
 }
 
 type IDPConfig = Awaited<ReturnType<typeof getIDPByID>>;
@@ -244,6 +224,21 @@ type IDPHandlerResult = {
   error?: string;
   samlData?: { url: string; fields: Record<string, string> };
 } | null;
+
+/** AZDIGI: the address the provider returned and whether it verified it. */
+function providerEmail(intent: IDPIntentResult) {
+  const email = resolveCreateUser(intent)?.email;
+  return {
+    providerEmail: email?.email,
+    providerEmailVerified: email?.verification?.case === "isVerified" && !!email.verification.value,
+  };
+}
+
+/** AZDIGI: a locked or deactivated account gets the failure page's lock message instead of Zitadel's raw error. */
+function lockedRedirect(ctx: IDPHandlerContext, error: unknown): IDPHandlerResult {
+  if (!isLockedMessage(error instanceof Error ? error.message : String(error))) return null;
+  return { redirect: `/idp/${ctx.params.provider}/failure?${ctx.buildRedirectParams({ error: "account_locked" })}` };
+}
 
 /**
  * CASE 1: Explicit Linking (via sessionId)
@@ -369,6 +364,7 @@ async function handleExplicitLinking(ctx: IDPHandlerContext): Promise<IDPHandler
         userId: resolvedUserId,
       });
       logger.info("IDP linked successfully, creating session");
+      await verifyEmailFromIdp({ serviceConfig, userId: resolvedUserId, ...providerEmail(intent) });
 
       const sessionResult = await createNewSessionFromIdpIntent({
         userId: resolvedUserId,
@@ -398,6 +394,8 @@ async function handleExplicitLinking(ctx: IDPHandlerContext): Promise<IDPHandler
       return { error: t("errors.sessionCreationFailed") };
     } catch (error) {
       logger.error("Error linking IDP", { error });
+      const locked = lockedRedirect(ctx, error);
+      if (locked) return locked;
       const errorMessage = error instanceof Error ? error.message : t("errors.unknownError");
       let params = buildRedirectParams({ error: errorMessage });
       if (isClassifiedError(error) && error.code === Code.AlreadyExists) {
@@ -435,6 +433,7 @@ async function handleUserExists(ctx: IDPHandlerContext): Promise<IDPHandlerResul
     // Synchronize instance member roles for ZITADEL IdPs with instanceRolesInfo
     // configured (e.g. support access). Merge-only and never blocks the login.
     await syncInstanceRolesFromIdpIntent({ serviceConfig, intent: ctx.intent, userId });
+    await verifyEmailFromIdp({ serviceConfig, userId, ...providerEmail(ctx.intent) });
 
     // Create session and handle redirect
     logger.debug("Creating session for existing user");
@@ -501,13 +500,17 @@ async function handleAutoLinking(ctx: IDPHandlerContext): Promise<IDPHandlerResu
       return response.result[0];
     };
 
-    if (options.autoLinking === AutoLinkingOption.EMAIL && email && emailVerified) {
-      foundUser = await listUsers({ serviceConfig, email, organizationId: organization }).then(onlyMatch);
+    // AZDIGI: only accounts of the customer org the sign-in belongs to may be linked (lib/azdigi/idp-org.ts)
+    const linkOrg = await idpTargetOrg(serviceConfig, organization);
+    if (!linkOrg) {
+      foundUser = null;
+    } else if (options.autoLinking === AutoLinkingOption.EMAIL && email && emailVerified) {
+      foundUser = await listUsers({ serviceConfig, email, organizationId: linkOrg }).then(onlyMatch);
     } else if (options.autoLinking === AutoLinkingOption.USERNAME) {
       foundUser = await listUsers({
         serviceConfig,
         userName: idpInformation!.userName,
-        organizationId: organization,
+        organizationId: linkOrg,
       }).then(onlyMatch);
     }
 
@@ -548,6 +551,7 @@ async function handleAutoLinking(ctx: IDPHandlerContext): Promise<IDPHandlerResu
         // Required here as well: a user that is auto-linked on this login would
         // otherwise only receive its roles on the next one (via the existing-user path).
         await syncInstanceRolesFromIdpIntent({ serviceConfig, intent, userId: foundUser.userId });
+        await verifyEmailFromIdp({ serviceConfig, userId: foundUser.userId, ...providerEmail(intent) });
 
         // Create session after auto-linking
         const sessionResult = await createNewSessionFromIdpIntent({
@@ -578,6 +582,8 @@ async function handleAutoLinking(ctx: IDPHandlerContext): Promise<IDPHandlerResu
         return { error: t("errors.sessionCreationFailed") };
       } catch (error) {
         logger.error("Error auto-linking user", { error });
+        const locked = lockedRedirect(ctx, error);
+        if (locked) return locked;
         const errorMessage = error instanceof Error ? error.message : t("errors.unknownError");
         const params = buildRedirectParams({ error: errorMessage });
         return { redirect: `/idp/${provider}/linking-failed?${params}` };
@@ -608,6 +614,18 @@ async function handleAutoCreation(ctx: IDPHandlerContext): Promise<IDPHandlerRes
       logger.error("Could not determine organization for auto-creation (no default org available)");
       const params = buildRedirectParams();
       return { redirect: `/idp/${provider}/failure?${params}&error=no_organization_context` };
+    }
+
+    // AZDIGI: no account for an unproven address, and never a second account with an existing address
+    const refusal = await idpCreationRefusal({
+      serviceConfig,
+      organizationId: orgToRegisterOn,
+      email: createUserData.email?.email,
+      emailVerified: providerEmail(intent).providerEmailVerified,
+    });
+    if (refusal) {
+      logger.info("Account creation from the identity provider refused", { reason: refusal });
+      return { redirect: `/idp/${provider}/account-not-found?${buildRedirectParams({ reason: refusal })}` };
     }
 
     // Check if required profile fields are present
@@ -709,6 +727,17 @@ async function handleManualCreation(ctx: IDPHandlerContext): Promise<IDPHandlerR
       logger.error("Could not determine organization for registration (no default org available)");
       const params = buildRedirectParams();
       return { redirect: `/idp/${provider}/registration-failed?${params}` };
+    }
+
+    // AZDIGI: same refusal as auto-creation
+    const refusal = await idpCreationRefusal({
+      serviceConfig,
+      organizationId: orgToRegisterOn,
+      email: createUserData.email?.email,
+      emailVerified: providerEmail(intent).providerEmailVerified,
+    });
+    if (refusal) {
+      return { redirect: `/idp/${provider}/account-not-found?${buildRedirectParams({ reason: refusal })}` };
     }
 
     // Store user data for manual registration form
@@ -887,7 +916,12 @@ export async function processIDPCallback({
   } catch (error: unknown) {
     logger.error("Error processing intent", { error });
 
-    errorParams.set("error", error instanceof Error ? error.message : t("errors.unknownError"));
+    // AZDIGI: a locked or deactivated account gets the lock message, not Zitadel's raw error
+    const message = error instanceof Error ? error.message : String(error);
+    errorParams.set(
+      "error",
+      isLockedMessage(message) ? "account_locked" : error instanceof Error ? error.message : t("errors.unknownError"),
+    );
 
     return { redirect: `/idp/${provider}/failure?${errorParams.toString()}` };
   }

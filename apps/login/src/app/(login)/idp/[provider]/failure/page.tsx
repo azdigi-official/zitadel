@@ -68,7 +68,13 @@ export default async function Page(props: {
         <Alert type={AlertType.ALERT}>
           <Translated i18nKey="loginError.description" namespace="idp" />
         </Alert>
-        {isKnownIdpError(error) && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}
+        {error === "account_locked" ? (
+          <p className="text-sm text-red-600 dark:text-red-400">
+            <Translated i18nKey="errors.accountLocked" namespace="idp" />
+          </p>
+        ) : (
+          isKnownIdpError(error) && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>
+        )}
 
         {userId && authMethods.length && (
           <>

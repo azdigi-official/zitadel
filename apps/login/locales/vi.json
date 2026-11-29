@@ -167,7 +167,7 @@
     "description": "Chọn một trong các nhà cung cấp sau để đăng nhập",
     "orSignInWith": "hoặc đăng nhập bằng",
     "signInWithApple": "Đăng nhập bằng Apple",
-    "signInWithGoogle": "Đăng nhập bằng Google",
+    "signInWithGoogle": "Tiếp tục với Google",
     "signInWithAzureAD": "Đăng nhập bằng AzureAD",
     "signInWithGithub": "Đăng nhập bằng GitHub",
     "signInWithGitlab": "Đăng nhập bằng GitLab",
@@ -187,7 +187,9 @@
       "title": "Không tìm thấy tài khoản",
       "description": "Chúng tôi không tìm thấy tài khoản nào gắn với thông tin từ nhà cung cấp danh tính của bạn.",
       "info": "Không có tài khoản phù hợp. Hãy đăng nhập bằng tài khoản hiện có hoặc liên hệ quản trị viên để được hỗ trợ.",
-      "backToLogin": "Về trang đăng nhập"
+      "backToLogin": "Về trang đăng nhập",
+      "emailTaken": "Địa chỉ email của tài khoản Google này đã có tài khoản AZDIGI nhưng chưa liên kết được tự động. Hãy đăng nhập bằng mã gửi tới email đó.",
+      "emailUnverified": "Google chưa xác minh địa chỉ email của tài khoản này nên AZDIGI không tạo tài khoản từ nó. Hãy đăng nhập hoặc đăng ký bằng email."
     },
     "registrationFailed": {
       "title": "Không thể đăng ký",
@@ -210,7 +212,8 @@
       "userCreationFailed": "Không tạo được tài khoản người dùng",
       "orgResolutionFailed": "Không xác định được tổ chức để đăng ký",
       "sessionCreationFailed": "Không tạo được phiên hoặc không xác định được địa chỉ chuyển hướng",
-      "unknownError": "Đã xảy ra lỗi không xác định"
+      "unknownError": "Đã xảy ra lỗi không xác định",
+      "accountLocked": "Tài khoản đang tạm khoá. Hãy thử lại sau ít phút, hoặc liên hệ bộ phận hỗ trợ."
     },
     "signInWithZitadel": "Đăng nhập với AZDIGI"
   },

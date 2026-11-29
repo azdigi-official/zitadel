@@ -153,8 +153,9 @@ export function assertSessionSatisfiesPolicy({
   }
 
   if (firstFactor) {
-    // a password (not a passkey or an IDP) does not override the TOTP / security key the user set up
-    if (factors.has("password") && !factors.has("passkey") && !factors.has("idp")) {
+    // a password or an external provider (Google, #83) does not override the TOTP / security key the user set up;
+    // only a user-verified passkey does
+    if ((factors.has("password") || factors.has("idp")) && !factors.has("passkey")) {
       if (!registeredMethods) return { ok: false, reason: "no-settings", next: "loginname" };
       if (strongRegistered(registeredMethods).mfa && !hasStrongVerified(factors)) {
         return { ok: false, reason: "second-factor-missing", next: "mfa" };

@@ -188,7 +188,9 @@
       "title": "Account Not Found",
       "description": "We couldn't find an account associated with your identity provider credentials.",
       "info": "No existing account was found. Please sign in with an existing account or contact your administrator for assistance.",
-      "backToLogin": "Back to Login"
+      "backToLogin": "Back to Login",
+      "emailTaken": "The email address of this Google account already has an AZDIGI account that could not be linked automatically. Sign in with a code sent to that address.",
+      "emailUnverified": "Google has not verified the email address of this account, so no AZDIGI account is created from it. Sign in or register with your email instead."
     },
     "registrationFailed": {
       "title": "Registration Not Available",
@@ -211,7 +213,8 @@
       "userCreationFailed": "Failed to create user account",
       "orgResolutionFailed": "Could not determine organization for registration",
       "sessionCreationFailed": "Could not create session or determine redirect",
-      "unknownError": "An unknown error occurred"
+      "unknownError": "An unknown error occurred",
+      "accountLocked": "This account is temporarily locked. Try again in a few minutes or contact support."
     }
   },
   "ldap": {
