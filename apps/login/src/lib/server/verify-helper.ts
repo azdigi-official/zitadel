@@ -1,7 +1,9 @@
 import "server-only";
 
+import { credentialCleanupPending } from "@/lib/azdigi/verified-address";
 import { hasValidUserVerificationCheckCookie } from "@/lib/server/verification-check";
 import { trySendVerification } from "@/lib/server/verification-email";
+import type { ServiceConfig } from "@/lib/server/zitadel";
 import { timestampDate } from "@zitadel/client";
 import { Session } from "@zitadel/proto/zitadel/session/v2/session_pb";
 import { PasswordExpirySettings } from "@zitadel/proto/zitadel/settings/v2/password_settings_pb";
@@ -79,8 +81,19 @@ export async function checkEmailVerification(
   humanUser?: HumanUser,
   organization?: string,
   requestId?: string,
+  serviceConfig?: ServiceConfig,
 ) {
-  if (!humanUser?.email?.isVerified && process.env.EMAIL_VERIFICATION === "true") {
+  if (process.env.EMAIL_VERIFICATION !== "true") {
+    return;
+  }
+
+  // AZDIGI: a session gives no access while ways to sign in from before the first verification are still being removed
+  // (lib/azdigi/issue.ts refuses it); a new code finishes that, so ask for it here instead of starting over
+  const cleanupPending = async () =>
+    !!serviceConfig &&
+    (await credentialCleanupPending(serviceConfig, session.factors?.user?.id as string).catch(() => false));
+
+  if (!humanUser?.email?.isVerified || (await cleanupPending())) {
     const codeSent = await trySendVerification({
       userId: session.factors?.user?.id as string,
       isInvite: false,

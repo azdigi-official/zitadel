@@ -461,7 +461,13 @@ async function sendPasswordNow(command: UpdateSessionCommand): Promise<SendPassw
   }
 
   // check to see if user was verified
-  const emailVerificationCheck = await checkEmailVerification(session, humanUser, command.organization, command.requestId);
+  const emailVerificationCheck = await checkEmailVerification(
+    session,
+    humanUser,
+    command.organization,
+    command.requestId,
+    serviceConfig,
+  );
 
   if (emailVerificationCheck?.redirect) {
     return emailVerificationCheck;

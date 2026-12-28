@@ -317,7 +317,13 @@ export async function sendPasskey(command: SendPasskeyCommand) {
 
   const humanUser = userResponse.user.type.case === "human" ? userResponse.user.type.value : undefined;
 
-  const emailVerificationCheck = await checkEmailVerification(session as any, humanUser, organization, requestId);
+  const emailVerificationCheck = await checkEmailVerification(
+    session as any,
+    humanUser,
+    organization,
+    requestId,
+    serviceConfig,
+  );
 
   if (emailVerificationCheck?.redirect) {
     return emailVerificationCheck;

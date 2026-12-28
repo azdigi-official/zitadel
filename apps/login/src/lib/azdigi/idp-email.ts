@@ -6,7 +6,7 @@ import { createServiceForHost } from "@/lib/server/service";
 import { getUserByID, ServiceConfig } from "@/lib/server/zitadel";
 import { create } from "@zitadel/client";
 import { ReturnEmailVerificationCodeSchema } from "@zitadel/proto/zitadel/user/v2/email_pb";
-import { ResendEmailCodeRequestSchema, UserService } from "@zitadel/proto/zitadel/user/v2/user_service_pb";
+import { SendEmailCodeRequestSchema, UserService } from "@zitadel/proto/zitadel/user/v2/user_service_pb";
 
 const logger = createLogger("azdigi-idp-email");
 
@@ -31,7 +31,8 @@ export function idpProvesAccountEmail(
  * login does not send them to the email-code step (lib/azdigi/issue.ts refuses tokens for unverified addresses).
  *
  * Zitadel refuses SetEmail with the unchanged address (COMMAND-Uch5e), so a verification code is issued to this server
- * (returnCode: no mail is sent, the code never leaves the server) and redeemed at once. That emits only
+ * (returnCode: no mail is sent, the code never leaves the server) and redeemed at once. SendEmailCode, because
+ * ResendEmailCode fails on an account that has no code waiting, such as one created a moment ago. That emits only
  * `user.human.email.code.added` and `user.human.email.verified`, never `email.changed` (measured 29/11/2026).
  *
  * Never throws: on any failure the user simply gets the regular email-code step. That includes a removal of old ways to
@@ -64,8 +65,8 @@ export async function verifyEmailFromIdp({
       userId,
       keepIdpIdentity: identity,
       redeem: async () => {
-        const issued = await userService.resendEmailCode(
-          create(ResendEmailCodeRequestSchema, {
+        const issued = await userService.sendEmailCode(
+          create(SendEmailCodeRequestSchema, {
             userId,
             verification: { case: "returnCode", value: create(ReturnEmailVerificationCodeSchema, {}) },
           }),
