@@ -4,7 +4,8 @@
 // therefore be somebody else's address, and an address may be on several accounts, since Zitadel only keeps login
 // names unique. Only a verified address says whose it is.
 import { equalsIgnoreCase } from "@/lib/server/auth-utils";
-import { listUsers, ServiceConfig } from "@/lib/server/zitadel";
+import { getSessionCookieByLoginName } from "@/lib/server/cookies";
+import { getSession, getUserByID, listUsers, ServiceConfig } from "@/lib/server/zitadel";
 import { User } from "@zitadel/proto/zitadel/user/v2/user_pb";
 import { isSelfRegistrationOrg } from "./self-registration";
 
@@ -41,6 +42,23 @@ export async function accountForTypedAddress({
   // nobody has proven the address on this account; somebody else may have
   const holders = preferVerified((await listUsers({ serviceConfig, email: typed, organizationId, all: true })).result ?? []);
   return holders.length === 1 ? holders[0] : match;
+}
+
+/**
+ * The account the login name step already chose in this browser. The pages after it name the account by its login name,
+ * which may be an address the customer no longer has and which a search by address would not find again.
+ */
+export async function accountChosenHere(
+  serviceConfig: ServiceConfig,
+  loginName: string,
+  organization?: string,
+): Promise<User | undefined> {
+  const cookie = await getSessionCookieByLoginName({ loginName, organization });
+  if (!cookie) return undefined;
+  const userId = await getSession({ serviceConfig, sessionId: cookie.id, sessionToken: cookie.token })
+    .then((r) => r?.session?.factors?.user?.id)
+    .catch(() => undefined);
+  return userId ? (await getUserByID({ serviceConfig, userId })).user : undefined;
 }
 
 /** Has an account of the organisation verified this address? */

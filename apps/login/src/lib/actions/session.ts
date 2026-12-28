@@ -1,6 +1,7 @@
 "use server";
 
 import { completeFlowOrGetUrl } from "@/lib/actions/flow";
+import { accountForTypedAddress } from "@/lib/azdigi/account-lookup";
 import { clientIpFromHeaders } from "@/lib/azdigi/client-ip";
 import { decoyLoginName, decoyOrganization, withMinimumDuration } from "@/lib/azdigi/decoy";
 import { redirectForVerdict } from "@/lib/azdigi/issue";
@@ -412,8 +413,15 @@ async function updateOrCreateSessionNow(options: UpdateSessionCommand): Promise<
         }).catch(() => undefined);
         const account = found?.details?.totalResult === BigInt(1) ? found.result[0] : undefined;
         const owner = account?.details?.resourceOwner;
+        // a login name that is somebody else's address is no account of the person who typed it (account-lookup.ts)
+        const meant =
+          account &&
+          (await accountForTypedAddress({ serviceConfig, typed: loginName, match: account, organizationId: organization }));
         const realCustomer =
-          !!account && (!organization || owner === organization) && (await isOtpFirstOrg(serviceConfig, owner));
+          !!account &&
+          meant?.userId === account.userId &&
+          (!organization || owner === organization) &&
+          (await isOtpFirstOrg(serviceConfig, owner));
         if (!realCustomer) {
           return decoyOtpAnswer({ loginName, organization: otpOrg ?? organization ?? "", tries: false, ip, t });
         }

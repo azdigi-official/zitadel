@@ -1,6 +1,7 @@
 "use server";
 
 import { completeFlowOrGetUrl } from "@/lib/actions/flow";
+import { accountChosenHere } from "@/lib/azdigi/account-lookup";
 import { hidingUnknownAccounts, withMinimumDuration, withMinimumDurationWhen } from "@/lib/azdigi/decoy";
 import { estimateUnlockAt, orgKindFromSettings } from "@/lib/azdigi/lockout";
 import { isOtpFirstOrg } from "@/lib/azdigi/org-lookup";
@@ -78,12 +79,16 @@ async function resetPasswordNow(command: ResetPasswordCommand) {
     return { error: t("errors.passwordResetNotAllowed") };
   }
 
-  const searchResult = await searchUsers({
-    serviceConfig,
-    searchValue: command.loginName,
-    organizationId: command.organization,
-    loginSettings,
-  });
+  // AZDIGI: the account this browser is signing in to, before a search that may not find its login name again
+  const chosen = await accountChosenHere(serviceConfig, command.loginName, command.organization);
+  const searchResult = chosen
+    ? { result: [chosen] }
+    : await searchUsers({
+        serviceConfig,
+        searchValue: command.loginName,
+        organizationId: command.organization,
+        loginSettings,
+      });
 
   if (
     !searchResult ||
