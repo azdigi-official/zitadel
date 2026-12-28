@@ -15,6 +15,7 @@ import {
 } from "@/lib/server/zitadel";
 
 import { completeFlowOrGetUrl } from "@/lib/actions/flow";
+import { AddressHistoryError } from "@/lib/azdigi/address-history";
 import { clientIpFromHeaders } from "@/lib/azdigi/client-ip";
 import { enrolmentAuthorizationError } from "@/lib/azdigi/enrolment-guard";
 import { AddressVerification, CredentialCleanupError, verifyAddress } from "@/lib/azdigi/first-verification";
@@ -106,6 +107,11 @@ export async function sendVerification(command: VerifyUserByEmailCommand) {
     // only somebody with the right code gets here: the code is spent, a new one continues
     if (error instanceof CredentialCleanupError) {
       return { error: t("errors.verificationUnfinished") };
+    }
+    // the code still works; whether earlier ways to sign in have to go cannot be told right now
+    if (error instanceof AddressHistoryError) {
+      logger.error("Could not read the history of the account:", { error });
+      return { error: t("errors.tryAgainLater") };
     }
     // the same answer for a wrong code, an unknown user and an account that cannot be read
     logger.warn("Could not verify the address:", { error });

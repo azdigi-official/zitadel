@@ -8,6 +8,9 @@ import "server-only";
 // every session ends. One exception, decided by the project owner: a password that this very browser has just proven
 // stays, because then the person at the mailbox and the person who set the password are the same.
 //
+// "First" means the first for the person who holds the account. A customer in use whose address an operator changes keeps
+// everything; one who moves the account to another address themselves does not (address-history.ts).
+//
 // Redeeming a code marks the address verified in the same Zitadel command, so the removal can only come after it, and
 // it takes many calls. The mark in the user's metadata (verified-address.ts) covers the gap: it is written before the
 // code is redeemed and deleted when a full look at the account finds nothing left. As long as it exists the login
@@ -31,6 +34,7 @@ import { SessionService } from "@zitadel/proto/zitadel/session/v2/session_servic
 import { AuthFactorState, HumanUser } from "@zitadel/proto/zitadel/user/v2/user_pb";
 import { AuthenticationMethodType, AuthFactors, UserService } from "@zitadel/proto/zitadel/user/v2/user_service_pb";
 import { randomBytes } from "crypto";
+import { holderIsProven, rememberVerifiedAddress } from "./address-history";
 import { isOtpFirstOrg } from "./org-lookup";
 import { CREDENTIAL_CLEANUP_KEY, credentialCleanupPending } from "./verified-address";
 
@@ -62,8 +66,9 @@ export type AddressVerification = {
  * Verifies an address through `redeem` (which must make Zitadel check a code) and, the first time, removes every way
  * to sign in that existed before. Every path that verifies an address must go through here.
  *
- * Throws what `redeem` throws when the code is wrong (nothing has changed then), and CredentialCleanupError when the
- * address is verified but the removal is not finished.
+ * Throws what `redeem` throws when the code is wrong, and AddressHistoryError when it cannot be told whether something
+ * has to be removed (nothing has changed in both cases, the code still works); CredentialCleanupError when the address
+ * is verified but the removal is not finished.
  */
 export async function verifyAddress({
   serviceConfig,
@@ -89,9 +94,11 @@ export async function verifyAddress({
     if (
       human.email?.isVerified ||
       !(await isSelfRegistrationOrg(serviceConfig, user.details?.resourceOwner)) ||
-      !(await hasWayIn(serviceConfig, userId, human))
+      !(await hasWayIn(serviceConfig, userId, human)) ||
+      (await holderIsProven(serviceConfig, userId))
     ) {
       await redeem();
+      await rememberVerifiedAddress(serviceConfig, userId);
       return nothing;
     }
     await setUserMetadata({ serviceConfig, userId, key: CREDENTIAL_CLEANUP_KEY, value: "pending" });
@@ -102,6 +109,7 @@ export async function verifyAddress({
   try {
     const result = await removeWaysIn(serviceConfig, userId, keepIdpIdentity);
     await clearMark(serviceConfig, userId);
+    await rememberVerifiedAddress(serviceConfig, userId);
     logger.info("removed the ways to sign in from before the first verification", {
       userId,
       sessions: result.endedSessions.size,

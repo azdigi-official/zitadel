@@ -1,5 +1,6 @@
 "use server";
 
+import { rememberVerifiedAddress } from "@/lib/azdigi/address-history";
 import { enrolmentAuthorizationError } from "@/lib/azdigi/enrolment-guard";
 import { createAccountForCodeStep, startIdpCodeStep } from "@/lib/azdigi/idp-code-step";
 import { verifyEmailFromIdp } from "@/lib/azdigi/idp-email";
@@ -737,6 +738,8 @@ async function handleAutoCreation(ctx: IDPHandlerContext): Promise<IDPHandlerRes
     try {
       const newUser = await createUser({ serviceConfig, request: createUserRequest });
       logger.info("User auto-created successfully, creating session");
+      // AZDIGI: created with a verified address (lib/azdigi/address-history.ts)
+      await rememberVerifiedAddress(serviceConfig, newUser.id);
 
       // Synchronize instance member roles for ZITADEL IdPs with instanceRolesInfo
       // configured (e.g. support access). Merge-only and never blocks the login.

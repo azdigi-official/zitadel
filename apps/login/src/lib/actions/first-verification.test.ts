@@ -243,7 +243,8 @@ describe("another address on an account that was verified before", () => {
     const user = await accountInUse();
     world.zitadel.changeEmail(user, NEW, OPERATOR);
     expect((await googleSignIn(NEW, { sub: "new-google" })).redirect).toMatch(/^\/verify\?/);
-    expect(await verify(user, world.zitadel.mails.at(-1)!.code)).toEqual({ redirect: "/signedin" });
+    // the authenticator that stayed is still asked for
+    expect((await verify(user, world.zitadel.mails.at(-1)!.code)).redirect).toMatch(/^\/(mfa|otp\/time-based)\?/);
     expect(world.zitadel.usableBy(user.id, PLANTED)).toMatchObject({
       password: true,
       passkeys: ["attacker-passkey"],

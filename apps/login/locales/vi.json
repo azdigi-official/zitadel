@@ -455,6 +455,7 @@
       "couldNotVerifyUser": "Không xác minh được người dùng",
       "couldNotVerifyInvite": "Không xác minh được lời mời",
       "couldNotVerifyEmail": "Không xác minh được email",
+      "tryAgainLater": "Hiện chưa xác minh được địa chỉ này. Hãy thử lại sau ít phút.",
       "verificationUnfinished": "Chưa hoàn tất được việc xác minh. Hãy gửi lại mã và thử lại.",
       "couldNotVerify": "Không xác minh được",
       "couldNotLoadUser": "Không tải được người dùng",
