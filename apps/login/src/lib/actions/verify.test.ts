@@ -53,6 +53,9 @@ vi.mock("@/lib/azdigi/first-verification", () => ({
   }),
 }));
 
+// no Google sign-in waits for the code here
+vi.mock("@/lib/azdigi/idp-code-step", () => ({ finishIdpCodeStep: vi.fn(async () => undefined) }));
+
 vi.mock("next/headers", () => ({
   headers: vi.fn(),
   cookies: vi.fn(),

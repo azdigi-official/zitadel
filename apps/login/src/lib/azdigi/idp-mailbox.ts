@@ -1,3 +1,4 @@
+import { IDPType } from "@zitadel/proto/zitadel/idp/v2/idp_pb";
 import type { retrieveIDPIntent } from "@/lib/server/zitadel";
 
 type Intent = Awaited<ReturnType<typeof retrieveIDPIntent>>;
@@ -20,4 +21,37 @@ export function intentMailbox(intent: Intent): IntentMailbox {
     email: email?.email?.trim() || undefined,
     verified: email?.verification?.case === "isVerified" && email.verification.value === true,
   };
+}
+
+const GMAIL_DOMAINS = ["gmail.com", "googlemail.com"];
+
+/**
+ * Does the provider run the mailbox itself, so that signing in there proves the address belongs to this person today?
+ *
+ * Google verifies any address, but only once, when it is added to a Google account. For an address of another
+ * mail provider that says nothing about who reads the mailbox now: a former employee keeps a Google account with the
+ * company address. Google documents two cases it is authoritative for: Gmail addresses, and Workspace accounts, which
+ * carry the claim `hd`. The claim has to name the domain of the address; everything else confirms by mailed code.
+ */
+export function providerRunsMailbox(idp: { type?: IDPType; name?: string } | undefined, intent: Intent): boolean {
+  if (!isGoogle(idp)) return false;
+  const { email, verified } = intentMailbox(intent);
+  const domain = email?.toLowerCase().split("@").pop();
+  if (!verified || !domain) return false;
+  return GMAIL_DOMAINS.includes(domain) || hostedDomain(intent) === domain;
+}
+
+/**
+ * The Google provider type, or a generic OIDC provider an administrator named exactly "Google" (how the test stacks
+ * stand in for Google). Both the type and the name can only be set by an instance administrator, never by a claim.
+ */
+function isGoogle(idp: { type?: IDPType; name?: string } | undefined): boolean {
+  return idp?.type === IDPType.IDP_TYPE_GOOGLE || (idp?.type === IDPType.IDP_TYPE_OIDC && idp.name === "Google");
+}
+
+/** Zitadel stores the claims as they are for OIDC and wrapped in "User" for its Google provider. */
+function hostedDomain(intent: Intent): string | undefined {
+  const raw = intent.idpInformation?.rawInformation as Record<string, any> | undefined;
+  const hd = raw?.hd ?? raw?.User?.hd;
+  return typeof hd === "string" ? hd.trim().toLowerCase() : undefined;
 }

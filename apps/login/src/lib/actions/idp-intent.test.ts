@@ -116,6 +116,9 @@ describe("processIDPCallback", () => {
       idpId: "idp123",
       userId: "user123",
       userName: "testuser",
+      // AZDIGI: Google runs the mailbox, so these cases link and create at once; the step with the mailed code for
+      // every other address is tested in first-verification.test.ts
+      rawInformation: { hd: "example.com" },
     },
     userId: "user123",
     addHumanUser: {
@@ -152,6 +155,8 @@ describe("processIDPCallback", () => {
 
   const defaultIdp = {
     id: "idp123",
+    name: "Google",
+    type: 10, // IDP_TYPE_GOOGLE
     config: {
       options: {
         isAutoUpdate: false,
@@ -1116,7 +1121,7 @@ describe("processIDPCallback", () => {
               case: "human",
               value: {
                 profile: { givenName: "Test", familyName: "User" },
-                email: { email: "test@example.com" },
+                email: { email: "test@example.com", verification: { case: "isVerified", value: true } },
                 idpLinks: [{ idpId: "idp123", userId: "ext123", userName: "testuser" }],
               },
             },
@@ -1451,6 +1456,10 @@ describe("processIDPCallback", () => {
 
     test("a returning user's address is marked verified from the provider before the session is created", async () => {
       const order: string[] = [];
+      mockGetUserByID.mockResolvedValue({
+        details: { resourceOwner: "org123" },
+        user: { type: { case: "human", value: { email: { email: "test@example.com", isVerified: false } } } },
+      });
       mockVerifyEmailFromIdp.mockImplementation(async () => (order.push("verify"), true));
       mockCreateNewSessionFromIdpIntent.mockImplementation(
         async () => (order.push("session"), { redirect: "https://app.example.com/success" }),
@@ -1472,6 +1481,12 @@ describe("processIDPCallback", () => {
       autoLinkByEmail();
       mockIdpTargetOrg.mockResolvedValue("customers-org");
       mockListUsers.mockResolvedValue({ result: [{ userId: "found123", details: { resourceOwner: "customers-org" } }] });
+      // a customer created ahead of their first visit: nothing verified, no way to sign in yet
+      mockGetUserByID.mockResolvedValue({
+        details: { resourceOwner: "customers-org" },
+        user: { type: { case: "human", value: { email: { email: "test@example.com", isVerified: false } } } },
+      });
+      mockVerifyEmailFromIdp.mockResolvedValue(true);
 
       const result = await processIDPCallback({ ...defaultParams, organization: undefined });
 

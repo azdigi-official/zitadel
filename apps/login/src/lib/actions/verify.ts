@@ -18,6 +18,7 @@ import { completeFlowOrGetUrl } from "@/lib/actions/flow";
 import { clientIpFromHeaders } from "@/lib/azdigi/client-ip";
 import { enrolmentAuthorizationError } from "@/lib/azdigi/enrolment-guard";
 import { AddressVerification, CredentialCleanupError, verifyAddress } from "@/lib/azdigi/first-verification";
+import { finishIdpCodeStep } from "@/lib/azdigi/idp-code-step";
 import { isOtpFirstOrg } from "@/lib/azdigi/org-lookup";
 import { claimVerifyPageSend, limiters } from "@/lib/azdigi/rate-limit";
 import { getSessionCookieByLoginName } from "@/lib/server/cookies";
@@ -119,6 +120,12 @@ export async function sendVerification(command: VerifyUserByEmailCommand) {
   }
 
   const user = userResponse.user;
+
+  // AZDIGI: a Google sign-in that was waiting for this code in this browser is linked and signed in now
+  const linked = await finishIdpCodeStep(serviceConfig, user.userId);
+  if (linked) {
+    return linked;
+  }
 
   const sessionCookie = await getSessionCookieByLoginName({
     loginName: command.loginName ?? user.preferredLoginName,

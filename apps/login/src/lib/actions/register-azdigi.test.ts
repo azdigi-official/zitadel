@@ -1,3 +1,4 @@
+import { verifyEmailFromIdp } from "@/lib/azdigi/idp-email";
 import * as orgLookup from "@/lib/azdigi/org-lookup";
 import { sendVerificationOnce } from "@/lib/azdigi/verification-mail";
 import * as sessionCookie from "@/lib/server/session-cookie";
@@ -7,6 +8,8 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 import { registerUser, registerUserAndLinkToIDP } from "./register";
 
 vi.mock("@/lib/azdigi/verification-mail", () => ({ sendVerificationOnce: vi.fn(async () => true) }));
+// AZDIGI: tested in lib/azdigi/idp-email.test.ts
+vi.mock("@/lib/azdigi/idp-email", () => ({ verifyEmailFromIdp: vi.fn(async () => true) }));
 vi.mock("next/headers", () => ({
   headers: vi.fn(async () => new Headers()),
   cookies: vi.fn(async () => ({ set: vi.fn() })),
@@ -147,6 +150,7 @@ describe("registerUserAndLinkToIDP (AZDIGI)", () => {
     vi.mocked(zitadel.createUser).mockResolvedValue({ id: "u1" } as any);
     vi.mocked(zitadel.addIDPLink).mockResolvedValue({} as any);
     vi.mocked(zitadel.listAuthenticationMethodTypes).mockResolvedValue({ authMethodTypes: [] } as any);
+    vi.mocked(verifyEmailFromIdp).mockResolvedValue(true);
     vi.mocked(sessionCookie.createSessionForIdpAndUpdateCookie).mockResolvedValue({
       id: "s1",
       factors: { user: { id: "u1", loginName: "me@corp.example", organizationId: "customers-id" } },
@@ -157,6 +161,16 @@ describe("registerUserAndLinkToIDP (AZDIGI)", () => {
     vi.mocked(zitadel.retrieveIDPIntent).mockResolvedValue(intent("me@corp.example") as any);
     expect(await registerUserAndLinkToIDP(command)).toEqual({ redirect: "/signedin" });
     expect(created()).toEqual(["me@corp.example"]);
+  });
+
+  test("the identity is linked only to an address that Google has just proven", async () => {
+    vi.mocked(zitadel.retrieveIDPIntent).mockResolvedValue(intent("me@corp.example") as any);
+    vi.mocked(verifyEmailFromIdp).mockImplementation(async () => {
+      expect(zitadel.addIDPLink).not.toHaveBeenCalled();
+      return true;
+    });
+    await registerUserAndLinkToIDP(command);
+    expect(zitadel.addIDPLink).toHaveBeenCalled();
   });
 
   test("an organisation without self-registration named by the form is replaced by the customer organisation", async () => {

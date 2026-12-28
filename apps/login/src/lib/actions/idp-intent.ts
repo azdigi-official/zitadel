@@ -2,9 +2,12 @@
 
 import { enrolmentAuthorizationError } from "@/lib/azdigi/enrolment-guard";
 import { verifyEmailFromIdp } from "@/lib/azdigi/idp-email";
-import { intentMailbox } from "@/lib/azdigi/idp-mailbox";
+import { createAccountForCodeStep, startIdpCodeStep } from "@/lib/azdigi/idp-code-step";
+import { intentMailbox, providerRunsMailbox } from "@/lib/azdigi/idp-mailbox";
 import { idpCreationRefusal, idpTargetOrg } from "@/lib/azdigi/idp-org";
+import { registeredMethodsOf } from "@/lib/azdigi/issue";
 import { isLockedMessage } from "@/lib/azdigi/lockout";
+import { hasVerifiedAddress } from "@/lib/azdigi/verified-address";
 import { getSessionCookieById } from "@/lib/server/cookies";
 import { getBindingIdCookie } from "@/lib/server/fingerprint";
 import { isClassifiedError } from "@/lib/server/grpc/interceptors/error-classification";
@@ -28,7 +31,7 @@ import {
 import { Code, create } from "@zitadel/client";
 import { AutoLinkingOption } from "@zitadel/proto/zitadel/idp/v2/idp_pb";
 import { SetHumanEmail } from "@zitadel/proto/zitadel/user/v2/email_pb";
-import { SetHumanProfile } from "@zitadel/proto/zitadel/user/v2/user_pb";
+import { SetHumanProfile, UserState } from "@zitadel/proto/zitadel/user/v2/user_pb";
 import {
   CreateUserRequest,
   CreateUserRequestSchema,
@@ -236,6 +239,47 @@ function providerEmail(intent: IDPIntentResult) {
   };
 }
 
+/** AZDIGI: marks the account's address verified when the provider runs the mailbox; false when it does not prove it. */
+async function verifiedByProvider(ctx: IDPHandlerContext, userId: string): Promise<boolean> {
+  return (
+    providerRunsMailbox(ctx.idp, ctx.intent) &&
+    (await verifyEmailFromIdp({ serviceConfig: ctx.serviceConfig, userId, ...providerEmail(ctx.intent) }))
+  );
+}
+
+/**
+ * AZDIGI: an account found by its address is linked at once only when the provider runs the mailbox and the account
+ * is verified, or has no way to sign in yet (a customer created ahead of their first visit). An unverified account
+ * that somebody already set up needs the code, which also clears it.
+ */
+async function mayLinkWithoutCode(ctx: IDPHandlerContext, userId: string): Promise<boolean> {
+  const { serviceConfig, intent, idp } = ctx;
+  if (!providerRunsMailbox(idp, intent)) return false;
+  const user = (await getUserByID({ serviceConfig, userId })).user;
+  const address = user?.type.case === "human" ? user.type.value.email?.email : undefined;
+  // the account may have been found by another attribute than its address
+  if (address?.trim().toLowerCase() !== intentMailbox(intent).email?.toLowerCase()) return false;
+  if (await hasVerifiedAddress(serviceConfig, userId)) return true;
+  const methods = await registeredMethodsOf(serviceConfig, userId);
+  return methods?.length === 0 && verifiedByProvider(ctx, userId);
+}
+
+/** AZDIGI: the code goes to the account's own address (lib/azdigi/idp-code-step.ts). */
+async function codeStep(ctx: IDPHandlerContext, userId: string): Promise<IDPHandlerResult> {
+  const user = (await getUserByID({ serviceConfig: ctx.serviceConfig, userId })).user;
+  if (user?.state === UserState.LOCKED || user?.state === UserState.INACTIVE) {
+    return lockedRedirect(ctx, "Errors.User.Locked");
+  }
+  return startIdpCodeStep({
+    userId,
+    email: intentMailbox(ctx.intent).email ?? user?.preferredLoginName ?? "",
+    intentId: ctx.params.id,
+    intentToken: ctx.params.token,
+    organization: user?.details?.resourceOwner,
+    requestId: ctx.params.requestId,
+  });
+}
+
 /** AZDIGI: a locked or deactivated account gets the failure page's lock message instead of Zitadel's raw error. */
 function lockedRedirect(ctx: IDPHandlerContext, error: unknown): IDPHandlerResult {
   if (!isLockedMessage(error instanceof Error ? error.message : String(error))) return null;
@@ -366,7 +410,6 @@ async function handleExplicitLinking(ctx: IDPHandlerContext): Promise<IDPHandler
         userId: resolvedUserId,
       });
       logger.info("IDP linked successfully, creating session");
-      await verifyEmailFromIdp({ serviceConfig, userId: resolvedUserId, ...providerEmail(intent) });
 
       const sessionResult = await createNewSessionFromIdpIntent({
         userId: resolvedUserId,
@@ -435,7 +478,11 @@ async function handleUserExists(ctx: IDPHandlerContext): Promise<IDPHandlerResul
     // Synchronize instance member roles for ZITADEL IdPs with instanceRolesInfo
     // configured (e.g. support access). Merge-only and never blocks the login.
     await syncInstanceRolesFromIdpIntent({ serviceConfig, intent: ctx.intent, userId });
-    await verifyEmailFromIdp({ serviceConfig, userId, ...providerEmail(ctx.intent) });
+
+    // AZDIGI: a linked account whose address was never verified may have been set up by somebody else as well
+    if (!(await hasVerifiedAddress(serviceConfig, userId)) && !(await verifiedByProvider(ctx, userId))) {
+      return codeStep(ctx, userId);
+    }
 
     // Create session and handle redirect
     logger.debug("Creating session for existing user");
@@ -537,6 +584,11 @@ async function handleAutoLinking(ctx: IDPHandlerContext): Promise<IDPHandlerResu
           return { redirect: `/idp/${provider}/linking-failed?${params}&error=validation_failed` };
         }
 
+        // AZDIGI: before the link, so that a refusal or a crash leaves nothing linked to an unproven address
+        if (!(await mayLinkWithoutCode(ctx, foundUser.userId))) {
+          return await codeStep(ctx, foundUser.userId);
+        }
+
         await addIDPLink({
           serviceConfig,
           idp: {
@@ -553,7 +605,6 @@ async function handleAutoLinking(ctx: IDPHandlerContext): Promise<IDPHandlerResu
         // Required here as well: a user that is auto-linked on this login would
         // otherwise only receive its roles on the next one (via the existing-user path).
         await syncInstanceRolesFromIdpIntent({ serviceConfig, intent, userId: foundUser.userId });
-        await verifyEmailFromIdp({ serviceConfig, userId: foundUser.userId, ...providerEmail(intent) });
 
         // Create session after auto-linking
         const sessionResult = await createNewSessionFromIdpIntent({
@@ -654,6 +705,25 @@ async function handleAutoCreation(ctx: IDPHandlerContext): Promise<IDPHandlerRes
         true,
       );
       return { redirect: `/idp/${provider}/complete-registration?${params}` };
+    }
+
+    // AZDIGI: the provider does not run the mailbox: the account stays without any way in until the code is entered
+    if (!providerRunsMailbox(ctx.idp, intent)) {
+      try {
+        return await createAccountForCodeStep({
+          serviceConfig,
+          organization: orgToRegisterOn,
+          email: createUserData.email!.email,
+          firstName: createUserData.profile.givenName,
+          lastName: createUserData.profile.familyName,
+          intentId: ctx.params.id,
+          intentToken: ctx.params.token,
+          requestId: ctx.params.requestId,
+        });
+      } catch (error) {
+        logger.error("Error creating the account that waits for the code", { error });
+        return { redirect: `/idp/${provider}/failure?${buildRedirectParams()}&error=user_creation_failed` };
+      }
     }
 
     const createUserRequest = buildCreateUserRequest(intent, orgToRegisterOn);

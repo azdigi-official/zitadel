@@ -442,6 +442,7 @@
       "noCodeReceived": "Didn't receive a code?",
       "resendCode": "Resend code",
       "codeSent": "A new code has just been sent to your email address.",
+      "googleNote": "Google does not run this mailbox, so please confirm once that the address is yours. After that, Google alone signs you in.",
       "submit": "Continue",
       "labels": {
         "code": "Code"

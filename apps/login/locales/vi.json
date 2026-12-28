@@ -441,6 +441,7 @@
       "noCodeReceived": "Chưa nhận được mã?",
       "resendCode": "Gửi lại mã",
       "codeSent": "Mã vừa được gửi tới địa chỉ email của bạn.",
+      "googleNote": "Google không quản lý hộp thư này, nên bạn cần xác nhận một lần rằng địa chỉ này là của mình. Những lần sau chỉ cần đăng nhập bằng Google.",
       "submit": "Tiếp tục",
       "labels": {
         "code": "Mã"

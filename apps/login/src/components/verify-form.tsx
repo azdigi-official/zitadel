@@ -133,6 +133,14 @@ export function VerifyForm({ userId, loginName, organization, requestId, code, i
           </Alert>
         </div>
       )}
+      {/* AZDIGI: why somebody who has just signed in with Google is asked for a code (lib/azdigi/idp-code-step.ts) */}
+      {searchParams.get("provider") === "google" && (
+        <div className="w-full pb-4" data-testid="google-code-note">
+          <Alert type={AlertType.INFO}>
+            <Translated i18nKey="verify.googleNote" namespace="verify" />
+          </Alert>
+        </div>
+      )}
       <form className="w-full">
         <Alert type={AlertType.INFO}>
           <div className="flex flex-row">

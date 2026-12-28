@@ -1,7 +1,9 @@
 "use server";
 
 import { completeFlowOrGetUrl } from "@/lib/actions/flow";
-import { intentMailbox } from "@/lib/azdigi/idp-mailbox";
+import { createAccountForCodeStep, startIdpCodeStep } from "@/lib/azdigi/idp-code-step";
+import { verifyEmailFromIdp } from "@/lib/azdigi/idp-email";
+import { intentMailbox, providerRunsMailbox } from "@/lib/azdigi/idp-mailbox";
 import { idpCreationRefusal, idpTargetOrg } from "@/lib/azdigi/idp-org";
 import { registrationOrgId } from "@/lib/azdigi/org-lookup";
 import { sendVerificationOnce } from "@/lib/azdigi/verification-mail";
@@ -14,6 +16,7 @@ import { checkMFAFactors } from "@/lib/server/verify-helper";
 import {
   addHumanUser,
   addIDPLink,
+  getIDPByID,
   getLoginSettings,
   listAuthenticationMethodTypes,
   retrieveIDPIntent,
@@ -245,6 +248,24 @@ export async function registerUserAndLinkToIDP(
     return { error: t("errors.couldNotCreateUser") };
   }
 
+  // AZDIGI: only a provider that runs the mailbox proves it; otherwise the code comes first (lib/azdigi/idp-code-step.ts)
+  const idp = await getIDPByID({ serviceConfig, id: idpInformation.idpId }).catch(() => undefined);
+  const codeStep = {
+    email: mailbox.email,
+    organization,
+    requestId: command.requestId,
+    intentId: command.idpIntent.idpIntentId,
+    intentToken: command.idpIntent.idpIntentToken,
+  };
+  if (!providerRunsMailbox(idp, intent)) {
+    return createAccountForCodeStep({
+      ...codeStep,
+      serviceConfig,
+      firstName: command.firstName,
+      lastName: command.lastName,
+    });
+  }
+
   const addUserResponse = await addHumanUser({
     serviceConfig,
     email: mailbox.email,
@@ -252,6 +273,16 @@ export async function registerUserAndLinkToIDP(
     lastName: command.lastName,
     organization,
   });
+
+  const verified = await verifyEmailFromIdp({
+    serviceConfig,
+    userId: addUserResponse.userId,
+    providerEmail: mailbox.email,
+    providerEmailVerified: mailbox.verified,
+  });
+  if (!verified) {
+    return startIdpCodeStep({ ...codeStep, userId: addUserResponse.userId });
+  }
 
   const idpLink = await addIDPLink({
     serviceConfig,
