@@ -5,6 +5,7 @@ import { processIDPCallback } from "@/lib/actions/idp-intent";
 import { sendLoginname } from "@/lib/actions/loginname";
 import { resetPassword } from "@/lib/actions/password";
 import { registerUser } from "@/lib/actions/register";
+import { updateOrCreateSession } from "@/lib/actions/session";
 import { resetLimiters } from "@/lib/azdigi/rate-limit";
 import { resetWorld, world } from "@/lib/azdigi/testing/browser";
 import { CUSTOMERS, GOOGLE, STAFF } from "@/lib/azdigi/testing/fake-zitadel";
@@ -147,6 +148,23 @@ describe("the owner's way in while a stranger holds the login name", () => {
     await resetPassword({ loginName: ADDRESS, organization: CUSTOMERS });
     expect(world.zitadel.mails.map((m) => m.userId)).toEqual([mine.id]);
   });
+});
+
+test("the code page, opened for a login name that is somebody else's address, sends the stranger nothing", async () => {
+  add({ id: "stranger", username: ADDRESS, email: "stranger@gmail.com", verified: true, otpEmail: true });
+  const ask = (loginName: string) =>
+    updateOrCreateSession({ loginName, organization: CUSTOMERS, challenges: { otpEmail: {} } as any });
+  expect(await ask(ADDRESS)).toEqual(await ask("nobody@gmail.com"));
+  expect(Array.from(world.zitadel.sessions.values())).toEqual([]);
+});
+
+test("forgotten password after the login name step: the pages now name the account by its old address", async () => {
+  const mine = owner();
+  const res = (await sendLoginname({ loginName: ADDRESS, organization: CUSTOMERS })) as { redirect: string };
+  const loginName = new URLSearchParams(res.redirect.split("?")[1]).get("loginName")!;
+  expect(loginName).not.toBe(ADDRESS);
+  await resetPassword({ loginName, organization: CUSTOMERS });
+  expect(world.zitadel.mails.map((m) => m.userId)).toEqual([mine.id]);
 });
 
 describe("a stranger's unverified copy of the address", () => {
