@@ -1,7 +1,9 @@
 // Whoever registers an address decides how the account can be signed in to, long before its owner hears about it. These
 // tests set such an account up, let the owner verify the address, and look at what still opens the account.
 import { processIDPCallback } from "@/lib/actions/idp-intent";
+import { registerUserAndLinkToIDP } from "@/lib/actions/register";
 import { sendVerification } from "@/lib/actions/verify";
+import { resetLimiters } from "@/lib/azdigi/rate-limit";
 import { otherBrowser, resetWorld, world } from "@/lib/azdigi/testing/browser";
 import { CUSTOMERS, FakeUser, GOOGLE, NOTHING, STAFF } from "@/lib/azdigi/testing/fake-zitadel";
 import { getOrSetBindingId } from "@/lib/server/fingerprint";
@@ -27,6 +29,7 @@ beforeEach(() => {
   vi.stubEnv("EMAIL_VERIFICATION", "true");
   vi.spyOn(console, "warn").mockImplementation(() => {});
   resetWorld();
+  resetLimiters();
 });
 afterEach(() => vi.unstubAllEnvs());
 
@@ -73,7 +76,14 @@ async function googleSignIn(
     idpInformation: { idpId: GOOGLE, userId: sub, userName: email, rawInformation: { email, email_verified: true, hd } },
     ...(userId
       ? { updateHumanUser: { profile, email: address } }
-      : { addHumanUser: { profile, email: address, username: email } }),
+      : {
+          addHumanUser: {
+            profile,
+            email: address,
+            username: email,
+            idpLinks: [{ idpId: GOOGLE, userId: sub, userName: email }],
+          },
+        }),
   });
   const binding = await getOrSetBindingId();
   return processIDPCallback({
@@ -231,5 +241,134 @@ describe("removal interrupted halfway", () => {
     expect(await verify(user)).toHaveProperty("error");
     expect(user.verified).toBe(false);
     expect(user.code).toBe("RIGHT");
+  });
+});
+
+// Google signs people in with addresses of other providers too. It checked such an address once, when the Google
+// account was made; the mailbox may have changed hands since (a former employee, a sold domain). Only for Gmail and
+// Workspace does Google itself run the mailbox.
+describe("Google with an address whose mailbox Google does not run", () => {
+  const WORK = "owner@corp.example";
+  const mail = () => world.zitadel.mails.at(-1)!;
+  const enter = (code = mail().code, userId = mail().userId) =>
+    sendVerification({ userId, loginName: WORK, organization: CUSTOMERS, code, isInvite: false }) as Promise<any>;
+  const googleIds = (user: FakeUser) => user.idpLinks.map((l) => l.userId);
+
+  test("an existing account is linked only after the mailed code, in this browser", async () => {
+    const user = world.zitadel.addUser({ email: WORK, verified: true, otpEmail: true });
+
+    expect((await googleSignIn(WORK)).redirect).toMatch(/^\/verify\?.*codeSent=true/);
+    expect(googleIds(user)).toEqual([]);
+    expect(world.sessions).toEqual([]);
+
+    expect(await enter()).toEqual({ redirect: "/signedin" });
+    expect(googleIds(user)).toEqual(["owner-google"]);
+    // once: from now on Google alone is enough
+    otherBrowser();
+    expect(await googleSignIn(WORK, { userId: user.id })).toEqual({ redirect: "/signedin" });
+  });
+
+  test("a wrong code links nothing, and the right one still works afterwards", async () => {
+    const user = world.zitadel.addUser({ email: WORK, verified: true, otpEmail: true });
+    await googleSignIn(WORK);
+    expect(await enter("WRONG")).toHaveProperty("error");
+    expect(googleIds(user)).toEqual([]);
+    expect(await enter()).toEqual({ redirect: "/signedin" });
+  });
+
+  test("the mailed link opened in another browser verifies, but does not link the Google account waiting here", async () => {
+    const user = world.zitadel.addUser({ email: WORK });
+    await googleSignIn(WORK);
+    otherBrowser();
+    await enter();
+    expect(user.verified).toBe(true);
+    expect(googleIds(user)).toEqual([]);
+  });
+
+  test("a waiting Google account is linked to the account it was meant for only", async () => {
+    world.zitadel.addUser({ email: WORK, verified: true, otpEmail: true });
+    await googleSignIn(WORK);
+    const other = world.zitadel.addUser({ email: "other@corp.example", code: "OTHER" });
+    await enter("OTHER", other.id);
+    expect(googleIds(other)).toEqual([]);
+  });
+
+  test("a new address gets an account without any way in until the code is entered", async () => {
+    expect((await googleSignIn(WORK)).redirect).toMatch(/^\/verify\?.*codeSent=true/);
+    const user = world.zitadel.users.get(mail().userId)!;
+    expect(user).toMatchObject({ email: WORK, org: CUSTOMERS, verified: false });
+    expect(world.zitadel.methods(user)).toEqual([]);
+
+    expect(await enter()).toEqual({ redirect: "/signedin" });
+    expect(user.verified).toBe(true);
+    expect(world.zitadel.methods(user)).toEqual([M.IDP]);
+  });
+
+  test("the answer does not say whether the address has an account", async () => {
+    const shape = (redirect: string) => redirect.replace(/userId=[^&]+/, "userId=");
+    const fresh = (await googleSignIn(WORK)).redirect!;
+    resetWorld();
+    resetLimiters();
+    world.zitadel.addUser({ email: WORK, verified: true, password: "Owner-Password-1!" });
+    expect(shape((await googleSignIn(WORK)).redirect!)).toBe(shape(fresh));
+  });
+
+  test("completing the sign-up with a missing name goes through the code as well", async () => {
+    await googleSignIn(WORK); // stores the intent; the account it creates is dropped again
+    world.zitadel.users.clear();
+    resetLimiters();
+    const res = (await registerUserAndLinkToIDP({
+      firstName: "New",
+      lastName: "Owner",
+      organization: CUSTOMERS,
+      idpIntent: { idpIntentId: "intent-1", idpIntentToken: "intent-token" },
+      idpUserName: WORK,
+      flowFingerprint: createIdpFlowProof(await getOrSetBindingId()),
+    })) as { redirect: string };
+    expect(res.redirect).toMatch(/^\/verify\?/);
+    const user = world.zitadel.users.get(mail().userId)!;
+    expect(world.zitadel.methods(user)).toEqual([]);
+    expect(await enter()).toEqual({ redirect: "/signedin" });
+    expect(googleIds(user)).toEqual(["owner-google"]);
+  });
+
+  test("an unverified account that somebody set up is cleared and linked with the code", async () => {
+    const user = plantedAccount({ email: WORK });
+    await googleSignIn(WORK);
+    expect(user.verified).toBe(false);
+    await enter();
+    expect(world.zitadel.usableBy(user.id, PLANTED)).toMatchObject({
+      password: false,
+      passkeys: [],
+      totp: false,
+      idpLinks: ["owner-google"],
+      sessions: world.sessions.slice(-1),
+    });
+  });
+
+  test("a linked account whose address was never verified asks for the code and keeps Google", async () => {
+    const user = plantedAccount({ email: WORK, idpLinks: [{ idpId: GOOGLE, userId: "owner-google", userName: WORK }] });
+    expect((await googleSignIn(WORK, { userId: user.id })).redirect).toMatch(/^\/verify\?/);
+    expect(await enter()).toEqual({ redirect: "/signedin" });
+    expect(user.password).not.toBe(PLANTED);
+    expect(googleIds(user)).toEqual(["owner-google"]);
+  });
+
+  test.each([
+    ["Workspace of the same domain", WORK, "corp.example", true],
+    ["Workspace of another domain", WORK, "other.example", false],
+    ["Gmail", "owner@gmail.com", undefined, true],
+    ["a look-alike of Gmail", "owner@gmail.com.example", undefined, false],
+  ])("%s", async (_name, email, hd, direct) => {
+    const user = world.zitadel.addUser({ email, verified: true, otpEmail: true });
+    await googleSignIn(email, { hd });
+    expect(googleIds(user)).toEqual(direct ? ["owner-google"] : []);
+  });
+
+  test("another provider does not become Google by sending the same claims", async () => {
+    world.zitadel.idp = { ...world.zitadel.idp, name: "Company SSO", type: 1 };
+    const user = world.zitadel.addUser({ email: OWNER, verified: true, otpEmail: true });
+    await googleSignIn(OWNER);
+    expect(googleIds(user)).toEqual([]);
   });
 });
