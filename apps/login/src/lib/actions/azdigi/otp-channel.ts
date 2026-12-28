@@ -7,6 +7,7 @@ import {
   OtpChannel,
   otpMethodForChannel,
 } from "@/lib/azdigi/otp-channel";
+import { hasVerifiedAddress } from "@/lib/azdigi/verified-address";
 import { createLogger } from "@/lib/server/logger";
 import { getServiceConfig } from "@/lib/server/service-url";
 import { loadMostRecentSession } from "@/lib/server/session";
@@ -56,6 +57,10 @@ export async function setOtpChannel(command: SetOtpChannelCommand): Promise<{ re
     const human = user?.type.case === "human" ? user.type.value : undefined;
     if (!human?.phone?.isVerified) {
       return { error: t("errors.phoneNotVerified") };
+    }
+    // whoever registered somebody else's address could have verified a phone of their own on the account
+    if (!(await hasVerifiedAddress(serviceConfig, userId))) {
+      return { error: t("errors.couldNotStore") };
     }
     const methods = await listAuthenticationMethodTypes({ serviceConfig, userId });
     if (!methods.authMethodTypes?.includes(AuthenticationMethodType.OTP_SMS)) {
