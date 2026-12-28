@@ -1463,6 +1463,7 @@ describe("processIDPCallback", () => {
         userId: "user123",
         providerEmail: "test@example.com",
         providerEmailVerified: true,
+        identity: { idpId: "idp123", userId: "user123" },
       });
       expect(order).toEqual(["verify", "session"]);
     });

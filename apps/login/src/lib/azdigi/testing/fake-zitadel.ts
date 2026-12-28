@@ -11,6 +11,7 @@ export const GOOGLE = "google-idp";
 
 const now = () => Date.now();
 const ts = (ms: number) => ({ seconds: BigInt(Math.floor(ms / 1000)), nanos: (ms % 1000) * 1_000_000 });
+const links = (list: any[] = []) => list.map(({ idpId, userId, userName }) => ({ idpId, userId, userName }));
 const notFound = () => new ConnectError("not found", Code.NotFound);
 
 export type FakeUser = {
@@ -161,7 +162,7 @@ export class FakeZitadel {
     }),
     listUsers: ({ queries }) => {
       const email = JSON.stringify(queries, (_k, v) => (typeof v === "bigint" ? v.toString() : v)).toLowerCase();
-      return { result: [...this.users.values()].filter((u) => email.includes(`"${u.email}"`)).map((u) => this.userPb(u)) };
+      return { result: Array.from(this.users.values()).filter((u) => email.includes(`"${u.email}"`)).map((u) => this.userPb(u)) };
     },
     addHumanUser: (req) => ({
       userId: this.addUser({
@@ -169,7 +170,7 @@ export class FakeZitadel {
         org: req.organization?.org?.value ?? CUSTOMERS,
         verified: req.email.verification?.case === "isVerified" && req.email.verification.value,
         password: req.passwordType?.case === "password" ? req.passwordType.value.password : undefined,
-        idpLinks: (req.idpLinks ?? []).map((l: any) => ({ idpId: l.idpId, userId: l.userId, userName: l.userName })),
+        idpLinks: links(req.idpLinks),
       }).id,
     }),
     createUser: (req) => {
@@ -179,7 +180,7 @@ export class FakeZitadel {
           email: human.email.email,
           org: req.organizationId,
           verified: human.email.verification?.case === "isVerified" && human.email.verification.value,
-          idpLinks: (human.idpLinks ?? []).map((l: any) => ({ idpId: l.idpId, userId: l.userId, userName: l.userName })),
+          idpLinks: links(human.idpLinks),
         }).id,
       };
     },
@@ -212,7 +213,7 @@ export class FakeZitadel {
       return {};
     },
     addIDPLink: ({ userId, idpLink }) => {
-      for (const u of this.users.values()) {
+      for (const u of Array.from(this.users.values())) {
         if (u.idpLinks.some((l) => l.idpId === idpLink.idpId && l.userId === idpLink.userId)) {
           throw new ConnectError("already linked", Code.AlreadyExists);
         }
@@ -291,7 +292,7 @@ export class FakeZitadel {
     // sessions
     listSessions: ({ queries }) => {
       const userId = queries.find((q: any) => q.query.case === "userIdQuery")?.query.value.id;
-      return { sessions: [...this.sessions.values()].filter((s) => s.userId === userId).map((s) => this.sessionPb(s)) };
+      return { sessions: Array.from(this.sessions.values()).filter((s) => s.userId === userId).map((s) => this.sessionPb(s)) };
     },
     getSession: ({ sessionId, sessionToken }) => {
       const s = this.sessions.get(sessionId);
@@ -361,7 +362,7 @@ export class FakeZitadel {
       smsCode: u.otpSms,
       phone: u.phone?.phone,
       idpLinks: u.idpLinks.map((l) => l.userId),
-      sessions: [...this.sessions.values()].filter((s) => s.userId === userId).map((s) => s.id),
+      sessions: Array.from(this.sessions.values()).filter((s) => s.userId === userId).map((s) => s.id),
     };
   }
 }

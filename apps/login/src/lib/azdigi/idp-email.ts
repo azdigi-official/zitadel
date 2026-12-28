@@ -1,5 +1,6 @@
 import "server-only";
 
+import { IdpIdentity, verifyAddress } from "@/lib/azdigi/first-verification";
 import { createLogger } from "@/lib/server/logger";
 import { createServiceForHost } from "@/lib/server/service";
 import { getUserByID, ServiceConfig } from "@/lib/server/zitadel";
@@ -33,18 +34,22 @@ export function idpProvesAccountEmail(
  * (returnCode: no mail is sent, the code never leaves the server) and redeemed at once. That emits only
  * `user.human.email.code.added` and `user.human.email.verified`, never `email.changed` (measured 29/11/2026).
  *
- * Never throws: on any failure the user simply gets the regular email-code step.
+ * Never throws: on any failure the user simply gets the regular email-code step. That includes a removal of old ways to
+ * sign in that did not finish (lib/azdigi/first-verification.ts): the account then still counts as not verified.
  */
 export async function verifyEmailFromIdp({
   serviceConfig,
   userId,
   providerEmail,
   providerEmailVerified,
+  identity,
 }: {
   serviceConfig: ServiceConfig;
   userId: string;
   providerEmail?: string;
   providerEmailVerified: boolean;
+  /** the external identity that proves the mailbox; when it is linked already, the link stays */
+  identity?: IdpIdentity;
 }): Promise<boolean> {
   try {
     const user = (await getUserByID({ serviceConfig, userId })).user;
@@ -53,6 +58,12 @@ export async function verifyEmailFromIdp({
       return false;
     }
     const userService = await createServiceForHost(UserService, serviceConfig);
+    // the first verification also removes what somebody else may have set up on the account
+    await verifyAddress({
+      serviceConfig,
+      userId,
+      keepIdpIdentity: identity,
+      redeem: async () => {
     const issued = await userService.resendEmailCode(
       create(ResendEmailCodeRequestSchema, {
         userId,
@@ -61,9 +72,11 @@ export async function verifyEmailFromIdp({
       {},
     );
     if (!issued.verificationCode) {
-      return false;
+      throw new Error("no verification code returned");
     }
     await userService.verifyEmail({ userId, verificationCode: issued.verificationCode }, {});
+      },
+    });
     logger.info("email marked verified from the identity provider", { userId });
     return true;
   } catch (error) {

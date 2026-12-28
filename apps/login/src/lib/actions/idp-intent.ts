@@ -2,6 +2,7 @@
 
 import { enrolmentAuthorizationError } from "@/lib/azdigi/enrolment-guard";
 import { verifyEmailFromIdp } from "@/lib/azdigi/idp-email";
+import { intentMailbox } from "@/lib/azdigi/idp-mailbox";
 import { idpCreationRefusal, idpTargetOrg } from "@/lib/azdigi/idp-org";
 import { isLockedMessage } from "@/lib/azdigi/lockout";
 import { getSessionCookieById } from "@/lib/server/cookies";
@@ -225,12 +226,13 @@ type IDPHandlerResult = {
   samlData?: { url: string; fields: Record<string, string> };
 } | null;
 
-/** AZDIGI: the address the provider returned and whether it verified it. */
+/** AZDIGI: the address the provider returned, whether it verified it, and for which external identity. */
 function providerEmail(intent: IDPIntentResult) {
-  const email = resolveCreateUser(intent)?.email;
+  const mailbox = intentMailbox(intent);
   return {
-    providerEmail: email?.email,
-    providerEmailVerified: email?.verification?.case === "isVerified" && !!email.verification.value,
+    providerEmail: mailbox.email,
+    providerEmailVerified: mailbox.verified,
+    identity: { idpId: intent.idpInformation!.idpId, userId: intent.idpInformation!.userId },
   };
 }
 

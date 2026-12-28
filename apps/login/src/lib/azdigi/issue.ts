@@ -18,6 +18,7 @@ import { Session } from "@zitadel/proto/zitadel/session/v2/session_pb";
 import { isOtpFirstOrg } from "./org-lookup";
 import { requiredOrgIds } from "./org-scope";
 import { assertSessionSatisfiesPolicy, PolicyVerdict } from "./policy";
+import { credentialCleanupPending } from "./verified-address";
 
 /**
  * The only place that asks Zitadel for tokens (OIDC callback, SAML response, device authorisation). Fork policy and
@@ -75,6 +76,11 @@ export async function emailVerificationVerdict(serviceConfig: ServiceConfig, use
     return { ok: false, reason: "no-user", next: "loginname" };
   }
   if (user.type.case === "human" && !user.type.value.email?.isVerified) {
+    return { ok: false, reason: "email-not-verified", next: "verifyEmail" };
+  }
+  // verified, but ways to sign in from before that are still being removed (lib/azdigi/first-verification.ts): a
+  // session that rests on one of them must not count. Unreadable counts as pending.
+  if (user.type.case === "human" && (await credentialCleanupPending(serviceConfig, userId).catch(() => true))) {
     return { ok: false, reason: "email-not-verified", next: "verifyEmail" };
   }
   return { ok: true };

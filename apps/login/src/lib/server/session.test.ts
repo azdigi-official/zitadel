@@ -23,6 +23,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 vi.mock("@/lib/server/zitadel", () => ({
   getLoginSettings: vi.fn(),
   getUserByID: vi.fn(),
+  getUserMetadata: vi.fn(),
   getSession: vi.fn(),
   // users here have no TOTP / security key / passkey unless a test says otherwise
   listAuthenticationMethodTypes: vi.fn(async () => ({ authMethodTypes: [] })),

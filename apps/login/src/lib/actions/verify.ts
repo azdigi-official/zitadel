@@ -17,6 +17,7 @@ import {
 import { completeFlowOrGetUrl } from "@/lib/actions/flow";
 import { clientIpFromHeaders } from "@/lib/azdigi/client-ip";
 import { enrolmentAuthorizationError } from "@/lib/azdigi/enrolment-guard";
+import { AddressVerification, CredentialCleanupError, verifyAddress } from "@/lib/azdigi/first-verification";
 import { isOtpFirstOrg } from "@/lib/azdigi/org-lookup";
 import { claimVerifyPageSend, limiters } from "@/lib/azdigi/rate-limit";
 import { getSessionCookieByLoginName } from "@/lib/server/cookies";
@@ -89,22 +90,25 @@ export async function sendVerification(command: VerifyUserByEmailCommand) {
   const _headers = await headers();
   const { serviceConfig } = getServiceConfig(_headers);
 
-  const verifyResponse = command.isInvite
-    ? await verifyInviteCode({ serviceConfig, userId: command.userId, verificationCode: command.code }).catch((error) => {
-        logger.warn("Could not verify invite:", { error });
-        return { error: t("errors.couldNotVerifyInvite") };
-      })
-    : await verifyEmail({ serviceConfig, userId: command.userId, verificationCode: command.code }).catch((error) => {
-        logger.warn("Could not verify email:", { error });
-        return { error: t("errors.couldNotVerifyEmail") };
-      });
-
-  if ("error" in verifyResponse) {
-    return verifyResponse;
-  }
-
-  if (!verifyResponse) {
-    return { error: t("errors.couldNotVerify") };
+  // AZDIGI: the first verification also removes what was set up on the account before (lib/azdigi/first-verification.ts)
+  let verification: AddressVerification;
+  try {
+    verification = await verifyAddress({
+      serviceConfig,
+      userId: command.userId,
+      redeem: () =>
+        command.isInvite
+          ? verifyInviteCode({ serviceConfig, userId: command.userId, verificationCode: command.code })
+          : verifyEmail({ serviceConfig, userId: command.userId, verificationCode: command.code }),
+    });
+  } catch (error) {
+    // only somebody with the right code gets here: the code is spent, a new one continues
+    if (error instanceof CredentialCleanupError) {
+      return { error: t("errors.verificationUnfinished") };
+    }
+    // the same answer for a wrong code, an unknown user and an account that cannot be read
+    logger.warn("Could not verify the address:", { error });
+    return { error: t(command.isInvite ? "errors.couldNotVerifyInvite" : "errors.couldNotVerifyEmail") };
   }
 
   let session: Session | undefined;
@@ -121,7 +125,7 @@ export async function sendVerification(command: VerifyUserByEmailCommand) {
     organization: command.organization,
   });
 
-  if (sessionCookie) {
+  if (sessionCookie && !verification.endedSessions.has(sessionCookie.id)) {
     session = await getSession({ serviceConfig, sessionId: sessionCookie.id, sessionToken: sessionCookie.token })
       .then((response) => {
         if (response?.session) {
@@ -142,6 +146,11 @@ export async function sendVerification(command: VerifyUserByEmailCommand) {
     return { error: t("errors.couldNotLoadAuthenticators") };
   }
 
+  // AZDIGI: after a removal only these are left. The live list still names the password that was made unusable.
+  if (verification.cleaned) {
+    authMethodResponse.authMethodTypes = verification.methods;
+  }
+
   const hasPrimaryMethod =
     authMethodResponse?.authMethodTypes?.some(
       (m: AuthenticationMethodType) =>
@@ -155,7 +164,8 @@ export async function sendVerification(command: VerifyUserByEmailCommand) {
   const otpFirstOrg = user.type?.case === "human" && (await isOtpFirstOrg(serviceConfig, user.details?.resourceOwner));
   // AZDIGI: a customer who chose a password or passkey at registration sets it up now. The emailed code is granted
   // later (sendPassword) or on the next sign-in, because the set-up pages only accept an account without any method.
-  const setupPath = authMethodResponse.authMethodTypes.length === 0 ? SETUP_PATHS.get(command.setup ?? "") : undefined;
+  const setupPath =
+    !verification.cleaned && authMethodResponse.authMethodTypes.length === 0 ? SETUP_PATHS.get(command.setup ?? "") : undefined;
   if (otpFirstOrg && !setupPath && !hasPrimaryMethod && !authMethodResponse.authMethodTypes.includes(AuthenticationMethodType.OTP_EMAIL)) {
     const granted = await addOTPEmail({ serviceConfig, userId: user.userId })
       .then(() => true)
@@ -170,7 +180,9 @@ export async function sendVerification(command: VerifyUserByEmailCommand) {
   const otpFirstReady = otpFirstOrg && authMethodResponse.authMethodTypes.includes(AuthenticationMethodType.OTP_EMAIL);
 
   // if no primary auth methods are found on the user, redirect to set one up
-  if (!hasPrimaryMethod && !otpFirstReady) {
+  // AZDIGI: not after a removal, the set-up pages refuse an account that still lists a password. Its owner continues
+  // on the success page and resets the password by mail.
+  if (!hasPrimaryMethod && !otpFirstReady && !verification.cleaned) {
     if (!session) {
       const checks = create(ChecksSchema, {
         user: {
@@ -220,7 +232,7 @@ export async function sendVerification(command: VerifyUserByEmailCommand) {
 
   // if no session found only show success page,
   // if user is invited, recreate invite flow to not depend on session
-  if (!session?.factors?.user?.id) {
+  if (!session?.factors?.user?.id || (verification.cleaned && !hasPrimaryMethod && !otpFirstReady)) {
     const verifySuccessParams = new URLSearchParams({});
 
     if (command.userId) {

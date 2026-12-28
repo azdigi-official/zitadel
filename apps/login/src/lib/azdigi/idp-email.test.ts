@@ -7,6 +7,10 @@ const resendEmailCode = vi.fn();
 const verifyEmail = vi.fn();
 vi.mock("@/lib/server/service", () => ({ createServiceForHost: vi.fn(async () => ({ resendEmailCode, verifyEmail })) }));
 vi.mock("@/lib/server/zitadel", () => ({ getUserByID: vi.fn() }));
+// what the first verification removes is tested in lib/actions/first-verification.test.ts
+vi.mock("@/lib/azdigi/first-verification", () => ({
+  verifyAddress: vi.fn(async ({ redeem }: { redeem: () => Promise<unknown> }) => redeem()),
+}));
 
 const cfg = { baseUrl: "http://api" } as any;
 const userWith = (email: { email: string; isVerified?: boolean }) => ({

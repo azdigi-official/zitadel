@@ -44,6 +44,15 @@ vi.mock("@/lib/azdigi/enrolment-guard", () => ({
   enrolmentAuthorizationError: vi.fn(),
 }));
 
+// AZDIGI: what the first verification removes is tested in first-verification.test.ts; here the code is just redeemed
+vi.mock("@/lib/azdigi/first-verification", () => ({
+  CredentialCleanupError: class extends Error {},
+  verifyAddress: vi.fn(async ({ redeem }: { redeem: () => Promise<unknown> }) => {
+    await redeem();
+    return { cleaned: false, methods: [], endedSessions: new Set() };
+  }),
+}));
+
 vi.mock("next/headers", () => ({
   headers: vi.fn(),
   cookies: vi.fn(),
