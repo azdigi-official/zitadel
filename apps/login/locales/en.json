@@ -214,7 +214,8 @@
       "orgResolutionFailed": "Could not determine organization for registration",
       "sessionCreationFailed": "Could not create session or determine redirect",
       "unknownError": "An unknown error occurred",
-      "accountLocked": "This account is temporarily locked. Try again in a few minutes or contact support."
+      "accountLocked": "This account is temporarily locked. Try again in a few minutes or contact support.",
+      "accountNotCreated": "We could not create an account with this sign-in. Try again in a few minutes. If it still does not work, contact support."
     }
   },
   "ldap": {

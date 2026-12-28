@@ -213,7 +213,8 @@
       "orgResolutionFailed": "Không xác định được tổ chức để đăng ký",
       "sessionCreationFailed": "Không tạo được phiên hoặc không xác định được địa chỉ chuyển hướng",
       "unknownError": "Đã xảy ra lỗi không xác định",
-      "accountLocked": "Tài khoản đang tạm khoá. Hãy thử lại sau ít phút, hoặc liên hệ bộ phận hỗ trợ."
+      "accountLocked": "Tài khoản đang tạm khoá. Hãy thử lại sau ít phút, hoặc liên hệ bộ phận hỗ trợ.",
+      "accountNotCreated": "Chưa tạo được tài khoản bằng cách đăng nhập này. Hãy thử lại sau ít phút. Nếu vẫn không được, hãy liên hệ bộ phận hỗ trợ."
     },
     "signInWithZitadel": "Đăng nhập với AZDIGI"
   },

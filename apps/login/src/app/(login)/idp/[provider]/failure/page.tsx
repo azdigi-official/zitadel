@@ -72,6 +72,10 @@ export default async function Page(props: {
           <p className="text-sm text-red-600 dark:text-red-400">
             <Translated i18nKey="errors.accountLocked" namespace="idp" />
           </p>
+        ) : error === "user_creation_failed" ? (
+          <p className="text-sm text-red-600 dark:text-red-400">
+            <Translated i18nKey="errors.accountNotCreated" namespace="idp" />
+          </p>
         ) : (
           isKnownIdpError(error) && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>
         )}
