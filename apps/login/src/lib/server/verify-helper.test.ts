@@ -355,6 +355,7 @@ vi.mock("@/lib/server/fingerprint", () => ({
 
 vi.mock("@/lib/server/zitadel", () => ({
   getUserByID: vi.fn(),
+  getUserMetadata: vi.fn(),
 }));
 
 describe("checkPasswordChangeRequired", () => {
@@ -628,6 +629,21 @@ describe("checkEmailVerification", () => {
     const result = await checkEmailVerification(mockSession, humanUser, "custom-org");
 
     expect(result?.redirect).toContain("organization=custom-org");
+  });
+
+  // AZDIGI: lib/azdigi/first-verification.ts
+  it("asks for a code again while ways to sign in from before the verification are still being removed", async () => {
+    process.env.EMAIL_VERIFICATION = "true";
+    const { getUserMetadata } = await import("@/lib/server/zitadel");
+    const humanUser: any = { email: { isVerified: true } };
+    const check = () =>
+      checkEmailVerification(mockSession, humanUser, undefined, undefined, { baseUrl: "http://api" } as any);
+
+    vi.mocked(getUserMetadata).mockResolvedValueOnce("pending" as any);
+    expect((await check())?.redirect).toContain("/verify");
+
+    vi.mocked(getUserMetadata).mockResolvedValueOnce(undefined);
+    expect(await check()).toBeUndefined();
   });
 });
 

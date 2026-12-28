@@ -214,6 +214,26 @@ describe("Google proves the mailbox", () => {
 // Once a customer has verified an address the account is theirs. When an operator changes the address afterwards, the
 // new one has to be verified, but the customer's ways to sign in stay. The history tells such an account from one that
 // its holder moved onto somebody else's address.
+test("completing the sign-up with a missing name: Google runs the mailbox, so the account is verified and linked at once", async () => {
+  await googleSignIn(OWNER); // stores the intent; the account it creates is dropped again
+  world.zitadel.users.clear();
+  world.zitadel.mails.length = 0;
+  resetLimiters();
+  const res = await registerUserAndLinkToIDP({
+    firstName: "New",
+    lastName: "Owner",
+    organization: CUSTOMERS,
+    idpIntent: { idpIntentId: "intent-1", idpIntentToken: "intent-token" },
+    idpUserName: OWNER,
+    flowFingerprint: createIdpFlowProof(await getOrSetBindingId()),
+  });
+  expect(res).toEqual({ redirect: "/signedin" });
+  const [user] = Array.from(world.zitadel.users.values());
+  expect(user.verified).toBe(true);
+  expect(world.zitadel.methods(user)).toEqual([M.IDP]);
+  expect(world.zitadel.mails).toEqual([]);
+});
+
 describe("another address on an account that was verified before", () => {
   const NEW = "new-address@gmail.com";
   const enter = (user: FakeUser) => verify(user, "NEW-ADDRESS");

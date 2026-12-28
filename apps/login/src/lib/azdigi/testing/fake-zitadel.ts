@@ -261,11 +261,15 @@ export class FakeZitadel {
       };
     },
     listAuthenticationMethodTypes: ({ userId }) => ({ authMethodTypes: this.methods(this.user(userId)) }),
-    sendEmailCode: ({ userId }) => {
-      this.mails.push({ userId, code: this.newCode(this.user(userId)) });
+    sendEmailCode: ({ userId, verification }) => {
+      const code = this.newCode(this.user(userId));
+      if (verification?.case === "returnCode") return { verificationCode: code };
+      this.mails.push({ userId, code });
       return {};
     },
+    // unlike sendEmailCode it refuses when no code is waiting, as on an account that was just created
     resendEmailCode: ({ userId, verification }) => {
+      if (!this.user(userId).code) throw new ConnectError("Code is empty (EMAIL-5w5ilin4yt)", Code.FailedPrecondition);
       const code = this.newCode(this.user(userId));
       if (verification?.case === "returnCode") return { verificationCode: code };
       this.mails.push({ userId, code });
