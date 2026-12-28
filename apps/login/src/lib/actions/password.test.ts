@@ -43,6 +43,7 @@ vi.mock("@/lib/server/zitadel", () => ({
   getLockoutSettings: vi.fn(),
   passwordReset: vi.fn(),
   getUserByID: vi.fn(),
+  getUserMetadata: vi.fn(),
   setUserPassword: vi.fn(),
   getPasswordExpirySettings: vi.fn(),
   searchUsers: vi.fn(),
@@ -791,5 +792,38 @@ describe("changePassword", () => {
 
     expect(result).toEqual({ error: "errors.couldNotSendResetLink" });
     expect(mockSetUserPassword).not.toHaveBeenCalled();
+  });
+
+  describe("first password without a code (AZDIGI)", () => {
+    const user = (isVerified: boolean) => ({
+      user: { userId: "u1", type: { case: "human", value: { email: { email: "a@example.test", isVerified } } } },
+    });
+
+    beforeEach(async () => {
+      const { listAuthenticationMethodTypes } = await import("@/lib/server/zitadel");
+      const { checkUserVerification } = await import("@/lib/server/verify-helper");
+      vi.mocked(listAuthenticationMethodTypes).mockResolvedValue({ authMethodTypes: [] } as any);
+      vi.mocked(checkUserVerification).mockResolvedValue(true);
+      mockSetUserPassword.mockResolvedValue({});
+    });
+
+    test("is refused while the address is not verified", async () => {
+      mockGetUserByID.mockResolvedValue(user(false));
+      expect(await changePassword({ userId: "u1", password: "New-Password-1!" })).toEqual({
+        error: "errors.verificationRequired",
+      });
+      expect(mockSetUserPassword).not.toHaveBeenCalled();
+    });
+
+    test("is set in the browser that has just verified the address", async () => {
+      mockGetUserByID.mockResolvedValue(user(true));
+      expect(await changePassword({ userId: "u1", password: "New-Password-1!" })).toEqual({});
+      expect(mockSetUserPassword).toHaveBeenCalled();
+    });
+
+    test("the mailed reset code keeps working whatever the state of the address", async () => {
+      mockGetUserByID.mockResolvedValue(user(false));
+      expect(await changePassword({ userId: "u1", password: "New-Password-1!", code: "ABC" })).toEqual({});
+    });
   });
 });

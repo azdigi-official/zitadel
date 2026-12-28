@@ -883,6 +883,22 @@ describe("passkey enrolment past the forced second factor (AZDIGI)", () => {
     ).resolves.toMatchObject({ loginName: "new@example.com" });
   });
 
+  test("the emailed registration code adds no passkey to an account whose address is not verified", async () => {
+    const zitadel = await import("@/lib/server/zitadel");
+    const sessionCookie = await import("@/lib/server/session-cookie");
+    vi.mocked(zitadel.getUserByID).mockResolvedValue({
+      user: {
+        preferredLoginName: "new@example.com",
+        type: { case: "human", value: { email: { email: "new@example.com", isVerified: false } } },
+      },
+    } as any);
+    vi.mocked(sessionCookie.createSessionAndUpdateCookie).mockResolvedValue({ session: { id: "s2" } } as any);
+    vi.mocked(zitadel.registerPasskey).mockResolvedValue({ passkeyId: "p9" } as any);
+
+    expect(await registerPasskeyLink({ userId: "u1", code: "v", codeId: "c" })).toEqual({ error: ENROLMENT_REFUSED });
+    expect(zitadel.registerPasskey).not.toHaveBeenCalled();
+  });
+
   test("a registration started with the emailed code remembers this browser", async () => {
     const zitadel = await import("@/lib/server/zitadel");
     const proof = await import("@/lib/azdigi/passkey-registration-proof");

@@ -13,7 +13,7 @@ vi.mock("@/lib/server/session", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/server/session")>()),
   checkSessionPolicy: vi.fn(),
 }));
-vi.mock("@/lib/server/zitadel", () => ({ getLoginSettings: vi.fn() }));
+vi.mock("@/lib/server/zitadel", () => ({ getLoginSettings: vi.fn(), getUserByID: vi.fn(), getUserMetadata: vi.fn() }));
 vi.mock("./issue", () => ({ registeredMethodsOf: vi.fn() }));
 vi.mock("@/lib/server/enrollment-guard", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/server/enrollment-guard")>()),
@@ -25,6 +25,8 @@ const cfg = { baseUrl: "http://api" };
 const at = { seconds: BigInt(1), nanos: 0 };
 const session = (factors: Record<string, unknown>) =>
   ({ id: "s", factors: { user: { id: "u1", organizationId: "o1", verifiedAt: at }, ...factors } }) as any;
+const human = (isVerified: boolean) =>
+  ({ user: { userId: "u1", type: { case: "human", value: { email: { email: "a@example.test", isVerified } } } } }) as any;
 const rejected = { ok: false, reason: "second-factor-missing", next: "mfa" } as any;
 
 beforeEach(() => {
@@ -110,6 +112,7 @@ describe("the gate every enrolment entry point calls", () => {
 
   beforeEach(() => {
     vi.mocked(zitadel.getLoginSettings).mockResolvedValue(allowAll);
+    vi.mocked(zitadel.getUserByID).mockResolvedValue(human(true));
   });
 
   test("a known password alone is not enough when the account already has a second factor (our policy refuses first)", async () => {
@@ -189,6 +192,28 @@ describe("the gate every enrolment entry point calls", () => {
     expect(await gate(session({}), "passkey")).toBe(ENROLMENT_REFUSED);
     vi.mocked(issue.registeredMethodsOf).mockResolvedValue(undefined);
     expect(await gate(session({}), "passkey")).toBe(ENROLMENT_REFUSED);
+  });
+
+  // An attacker can register somebody else's address and sign in to that account; what they add there must not wait
+  // for the owner to verify the address.
+  test("nothing can be added while the address of the account is not verified, whatever the session proved", async () => {
+    vi.mocked(sessionLib.checkSessionPolicy).mockResolvedValue({ ok: true });
+    vi.mocked(verifyHelper.checkUserVerification).mockResolvedValue(true);
+    vi.mocked(upstreamGuard.getSetupAuthorizationError).mockResolvedValue(null);
+    vi.mocked(zitadel.getUserByID).mockResolvedValue(human(false));
+    for (const registered of [[], [M.PASSWORD]]) {
+      vi.mocked(issue.registeredMethodsOf).mockResolvedValue(registered);
+      for (const method of ["passkey", "totp", "u2f", "idp", "otp_email", "otp_sms"]) {
+        expect(await gate(password, method), `${method} on ${registered.length} methods`).toBe(ENROLMENT_REFUSED);
+      }
+    }
+  });
+
+  test("an account that cannot be read gets nothing", async () => {
+    vi.mocked(sessionLib.checkSessionPolicy).mockResolvedValue({ ok: true });
+    vi.mocked(issue.registeredMethodsOf).mockResolvedValue([M.PASSWORD]);
+    vi.mocked(zitadel.getUserByID).mockRejectedValue(new Error("down"));
+    expect(await gate(password, "passkey")).toBe(ENROLMENT_REFUSED);
   });
 
   test("codes keep upstream's rule (including its v4.20.5 second-factor and settings checks)", async () => {
