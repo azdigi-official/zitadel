@@ -33,7 +33,13 @@ export type FakeUser = {
   metadata: Record<string, string>;
   code?: string;
   state: number;
+  /** what Zitadel records about the user, oldest first; the sequence is the position, starting at 1 */
+  events: { type: string; editor: string }[];
 };
+
+/** who redeems codes and writes metadata */
+export const LOGIN = "login-client";
+export const OPERATOR = "console-operator";
 
 export type FakeSession = {
   id: string;
@@ -70,6 +76,10 @@ export class FakeZitadel {
       idpLinks: [],
       metadata: {},
       state: 1,
+      events: [
+        { type: "user.human.added", editor: LOGIN },
+        ...(user.verified ? [{ type: "user.human.email.verified", editor: OPERATOR }] : []),
+      ],
       ...user,
     };
     if (full.password && !full.passwordChanged) full.passwordChanged = now() - 60_000;
@@ -83,6 +93,33 @@ export class FakeZitadel {
     this.sessions.set(id, session);
     return session;
   }
+
+  /** Somebody changes the address: the operator in Console, or the user with their own token (`by` = the user's id). */
+  changeEmail(u: FakeUser, email: string, by: string) {
+    u.email = email;
+    u.verified = false;
+    u.code = "NEW-ADDRESS";
+    u.events.push({ type: "user.human.email.changed", editor: by }, { type: "user.human.email.code.added", editor: by });
+  }
+
+  /** the REST call for a user's history; the page limit is the one of Zitadel's v1 APIs */
+  fetch = async (url: string | URL, init?: { headers?: Record<string, string>; body?: string }): Promise<Response> => {
+    this.calls.push("history");
+    const id = /\/management\/v1\/users\/([^/]+)\/changes\/_search$/.exec(String(url))?.[1];
+    if (!id) throw new Error(`the fake Zitadel has no ${url}`);
+    if (this.fail.history > 0) {
+      this.fail.history--;
+      return new Response("{}", { status: 503 });
+    }
+    const user = this.user(id);
+    if (init?.headers?.["x-zitadel-orgid"] !== user.org) return new Response("{}", { status: 403 });
+    const { limit = 1000, sequence = "0", asc = false } = JSON.parse(init.body ?? "{}").query ?? {};
+    if (limit > 1000) return new Response("{}", { status: 400 });
+    const found = user.events
+      .map((e, i) => ({ sequence: `${i + 1}`, editorId: e.editor, eventType: { key: `EventTypes.${e.type}` } }))
+      .filter((e) => Number(e.sequence) > Number(sequence));
+    return Response.json({ result: (asc ? found : found.reverse()).slice(0, limit) });
+  };
 
   methods(u: FakeUser): M[] {
     const out: M[] = [];
@@ -109,7 +146,7 @@ export class FakeZitadel {
       state: u.state,
       preferredLoginName: u.email,
       loginNames: [u.email],
-      details: { resourceOwner: u.org },
+      details: { resourceOwner: u.org, sequence: BigInt(u.events.length) },
       type: {
         case: "human" as const,
         value: {
@@ -151,6 +188,7 @@ export class FakeZitadel {
     if (!u.code || u.code !== code) throw new ConnectError("invalid code", Code.InvalidArgument);
     u.code = undefined;
     u.verified = true;
+    u.events.push({ type: "user.human.email.verified", editor: LOGIN });
     return {};
   }
 
@@ -164,7 +202,7 @@ export class FakeZitadel {
       const email = JSON.stringify(queries, (_k, v) => (typeof v === "bigint" ? v.toString() : v)).toLowerCase();
       return {
         result: Array.from(this.users.values())
-          .filter((u) => email.includes(`"${u.email}"`))
+          .filter((u) => email.includes(`"${u.email.toLowerCase()}"`))
           .map((u) => this.userPb(u)),
       };
     },
@@ -274,6 +312,7 @@ export class FakeZitadel {
     },
     setUserMetadata: ({ userId, metadata }) => {
       for (const { key, value } of metadata) this.user(userId).metadata[key] = new TextDecoder().decode(value);
+      this.user(userId).events.push({ type: "user.metadata.set", editor: LOGIN });
       return {};
     },
     deleteUserMetadata: ({ userId, keys }) => {

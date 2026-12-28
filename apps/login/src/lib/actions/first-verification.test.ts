@@ -5,7 +5,7 @@ import { registerUserAndLinkToIDP } from "@/lib/actions/register";
 import { sendVerification } from "@/lib/actions/verify";
 import { resetLimiters } from "@/lib/azdigi/rate-limit";
 import { otherBrowser, resetWorld, world } from "@/lib/azdigi/testing/browser";
-import { CUSTOMERS, FakeUser, GOOGLE, NOTHING, STAFF } from "@/lib/azdigi/testing/fake-zitadel";
+import { CUSTOMERS, FakeUser, GOOGLE, LOGIN, NOTHING, OPERATOR, STAFF } from "@/lib/azdigi/testing/fake-zitadel";
 import { getOrSetBindingId } from "@/lib/server/fingerprint";
 import { createIdpFlowProof } from "@/lib/server/idp-flow-proof";
 import { AutoLinkingOption } from "@zitadel/proto/zitadel/idp/v2/idp_pb";
@@ -27,11 +27,16 @@ const OWNER = "owner@gmail.com";
 beforeEach(() => {
   vi.stubEnv("ZITADEL_SESSION_COOKIE_SECRET", "test-session-cookie-secret-at-least-32-chars");
   vi.stubEnv("EMAIL_VERIFICATION", "true");
+  vi.stubEnv("ZITADEL_SERVICE_USER_TOKEN", "login-client-token");
+  vi.stubGlobal("fetch", (url: string, init: any) => world.zitadel.fetch(url, init));
   vi.spyOn(console, "warn").mockImplementation(() => {});
   resetWorld();
   resetLimiters();
 });
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
 
 /** An account in the owner's name with every way in the attacker could have added, and the attacker's session. */
 function plantedAccount(extra: Partial<FakeUser> = {}) {
@@ -203,6 +208,137 @@ describe("Google proves the mailbox", () => {
     expect((await googleSignIn(OWNER)).redirect).toBe("/signedin");
     expect(user.verified).toBe(true);
     expect(world.zitadel.methods(user)).toEqual([M.IDP]);
+  });
+});
+
+// Once a customer has verified an address the account is theirs. When an operator changes the address afterwards, the
+// new one has to be verified, but the customer's ways to sign in stay. The history tells such an account from one that
+// its holder moved onto somebody else's address.
+describe("another address on an account that was verified before", () => {
+  const NEW = "new-address@gmail.com";
+  const enter = (user: FakeUser) => verify(user, "NEW-ADDRESS");
+  /** in use for a while: the address verified through the login, then every kind of method set up */
+  async function accountInUse(email = OWNER) {
+    const user = world.zitadel.addUser({ email, code: "RIGHT" });
+    await verify(user);
+    const { id: _id, events: _events, metadata: _metadata, ...methods } = plantedAccount();
+    world.zitadel.users.delete(_id);
+    world.zitadel.sessions.clear();
+    Object.assign(user, { ...methods, email, verified: true, code: undefined });
+    world.zitadel.addSession(user.id, { password: Date.now(), totp: Date.now() });
+    otherBrowser();
+    return user;
+  }
+
+  test("changed by an operator: password, passkey, authenticator, Google and sessions all stay", async () => {
+    const user = await accountInUse();
+    const before = world.zitadel.usableBy(user.id, PLANTED);
+    world.zitadel.changeEmail(user, NEW, OPERATOR);
+    expect(await enter(user)).toHaveProperty("redirect");
+    expect(user.verified).toBe(true);
+    expect(world.zitadel.usableBy(user.id, PLANTED)).toEqual(before);
+  });
+
+  test("changed by an operator, and Google signs in with the new address: linked after the code, the rest stays", async () => {
+    const user = await accountInUse();
+    world.zitadel.changeEmail(user, NEW, OPERATOR);
+    expect((await googleSignIn(NEW, { sub: "new-google" })).redirect).toMatch(/^\/verify\?/);
+    expect(await verify(user, world.zitadel.mails.at(-1)!.code)).toEqual({ redirect: "/signedin" });
+    expect(world.zitadel.usableBy(user.id, PLANTED)).toMatchObject({
+      password: true,
+      passkeys: ["attacker-passkey"],
+      totp: true,
+      idpLinks: ["attacker-google", "new-google"],
+    });
+  });
+
+  test("changed by the account's own holder: everything goes, the address may be somebody else's", async () => {
+    const user = await accountInUse();
+    world.zitadel.changeEmail(user, NEW, user.id);
+    await enter(user);
+    expect(world.zitadel.usableBy(user.id, PLANTED)).toEqual(NOTHING);
+  });
+
+  test.each([
+    ["the holder last", [OPERATOR, "self"]],
+    ["the holder first", ["self", OPERATOR]],
+    ["nobody named", [""]],
+  ])("changed several times or by nobody known (%s): everything goes", async (_label, editors) => {
+    const user = await accountInUse();
+    for (const by of editors) world.zitadel.changeEmail(user, NEW, by === "self" ? user.id : by);
+    await enter(user);
+    expect(world.zitadel.usableBy(user.id, PLANTED)).toEqual(NOTHING);
+  });
+
+  test("changed by an operator before the first address was ever verified: everything goes", async () => {
+    const user = plantedAccount();
+    world.zitadel.changeEmail(user, NEW, OPERATOR);
+    await enter(user);
+    expect(world.zitadel.usableBy(user.id, PLANTED)).toEqual(NOTHING);
+  });
+
+  test("only upper and lower case differ: the same mailbox, whoever changed it", async () => {
+    const user = await accountInUse();
+    const before = world.zitadel.usableBy(user.id, PLANTED);
+    world.zitadel.changeEmail(user, "Owner@Gmail.com", user.id);
+    await enter(user);
+    expect(user.verified).toBe(true);
+    expect(world.zitadel.usableBy(user.id, PLANTED)).toEqual(before);
+  });
+
+  test("a letter that only looks the same in lower case is another mailbox", async () => {
+    const user = await accountInUse("mike\u212a@gmail.com"); // KELVIN SIGN, lower case "k"
+    world.zitadel.changeEmail(user, "mikek@gmail.com", user.id);
+    await enter(user);
+    expect(world.zitadel.usableBy(user.id, PLANTED)).toEqual(NOTHING);
+  });
+
+  test("back to an address that was verified before the last one: another mailbox", async () => {
+    const user = await accountInUse();
+    world.zitadel.changeEmail(user, NEW, OPERATOR);
+    user.code = undefined;
+    // verified somewhere else than in this login, so the login has only the older address on record
+    user.verified = true;
+    user.events.push({ type: "user.human.email.verified", editor: OPERATOR });
+    world.zitadel.changeEmail(user, OWNER, user.id);
+    await enter(user);
+    expect(world.zitadel.usableBy(user.id, PLANTED)).toEqual(NOTHING);
+  });
+
+  test("the history cannot be read: try again later, the code is not spent and nothing is removed", async () => {
+    const user = await accountInUse();
+    const before = world.zitadel.usableBy(user.id, PLANTED);
+    world.zitadel.changeEmail(user, NEW, OPERATOR);
+    world.zitadel.fail.history = 1000;
+    expect(await enter(user)).toEqual({ error: "errors.tryAgainLater" });
+    expect(user).toMatchObject({ verified: false, code: "NEW-ADDRESS" });
+    expect(world.zitadel.usableBy(user.id, PLANTED)).toEqual(before);
+
+    world.zitadel.fail = {};
+    expect(await enter(user)).toHaveProperty("redirect");
+    expect(world.zitadel.usableBy(user.id, PLANTED)).toEqual(before);
+  });
+
+  const codes = (n: number) => Array.from({ length: n }, () => ({ type: "user.human.otp.email.code.sent", editor: LOGIN }));
+
+  test("the verification is several pages back in the history: found, everything stays", async () => {
+    const user = await accountInUse();
+    const before = world.zitadel.usableBy(user.id, PLANTED);
+    world.zitadel.changeEmail(user, NEW, OPERATOR);
+    user.events.push(...codes(2500));
+    await enter(user);
+    expect(user.verified).toBe(true);
+    expect(world.zitadel.usableBy(user.id, PLANTED)).toEqual(before);
+  });
+
+  test("the history is too long to read to the end: try again later, nothing is spent or removed", async () => {
+    const user = await accountInUse();
+    const before = world.zitadel.usableBy(user.id, PLANTED);
+    world.zitadel.changeEmail(user, NEW, OPERATOR);
+    user.events.push(...codes(60_000));
+    expect(await enter(user)).toEqual({ error: "errors.tryAgainLater" });
+    expect(user).toMatchObject({ verified: false, code: "NEW-ADDRESS" });
+    expect(world.zitadel.usableBy(user.id, PLANTED)).toEqual(before);
   });
 });
 
