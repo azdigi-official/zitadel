@@ -43,6 +43,7 @@ vi.mock("@/lib/server/zitadel", () => ({
   addIDPLink: vi.fn(),
   listUsers: vi.fn(),
   createUser: vi.fn(),
+  getUserMetadata: vi.fn(),
   getLoginSettings: vi.fn(),
   getOrgsByDomain: vi.fn(),
   getActiveIdentityProviders: vi.fn(),
@@ -247,6 +248,11 @@ describe("processIDPCallback", () => {
       userId: "user123",
       details: {
         resourceOwner: "org123",
+      },
+      // AZDIGI: nothing is linked to an account whose address is not verified
+      user: {
+        userId: "user123",
+        type: { case: "human", value: { email: { email: "test@example.com", isVerified: true } } },
       },
     });
     mockGetLoginSettings.mockResolvedValue({

@@ -4,6 +4,7 @@ import { completeFlowOrGetUrl } from "@/lib/actions/flow";
 import { hidingUnknownAccounts, withMinimumDuration, withMinimumDurationWhen } from "@/lib/azdigi/decoy";
 import { estimateUnlockAt, orgKindFromSettings } from "@/lib/azdigi/lockout";
 import { isOtpFirstOrg } from "@/lib/azdigi/org-lookup";
+import { hasVerifiedAddress } from "@/lib/azdigi/verified-address";
 import { equalsIgnoreCase } from "@/lib/server/auth-utils";
 import { getSessionCookieById, getSessionCookieByLoginName } from "@/lib/server/cookies";
 import { isClassifiedError } from "@/lib/server/grpc/interceptors/error-classification";
@@ -577,6 +578,12 @@ export async function changePassword(command: { code?: string; userId: string; p
     const hasValidUserVerificationCheck = await checkUserVerification(user.userId);
 
     if (!hasValidUserVerificationCheck) {
+      return { error: t("errors.verificationRequired") };
+    }
+
+    // AZDIGI: the first password needs a verified address (lib/azdigi/verified-address.ts). The answer is the one
+    // above, so it says nothing about the account.
+    if (!(await hasVerifiedAddress(serviceConfig, userId))) {
       return { error: t("errors.verificationRequired") };
     }
   }

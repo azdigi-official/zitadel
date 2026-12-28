@@ -68,6 +68,11 @@ export async function verifyTOTP(code: string, loginName?: string, organization?
   });
 }
 
+const SETUP_PATHS = new Map([
+  ["password", "/password/set"],
+  ["passkey", "/passkey/set"],
+]);
+
 type VerifyUserByEmailCommand = {
   userId: string;
   loginName?: string; // to determine already existing session
@@ -75,6 +80,8 @@ type VerifyUserByEmailCommand = {
   code: string;
   isInvite: boolean;
   requestId?: string;
+  /** AZDIGI: what a new customer chose at registration; only decides which set-up page an account without any method sees */
+  setup?: string;
 };
 
 export async function sendVerification(command: VerifyUserByEmailCommand) {
@@ -146,7 +153,10 @@ export async function sendVerification(command: VerifyUserByEmailCommand) {
   // AZDIGI: in the OTP-first organisation the email code is the first factor of a freshly verified customer: grant
   // OTP_EMAIL (the address was just verified) and continue to /otp/email instead of the authenticator set-up
   const otpFirstOrg = user.type?.case === "human" && (await isOtpFirstOrg(serviceConfig, user.details?.resourceOwner));
-  if (otpFirstOrg && !hasPrimaryMethod && !authMethodResponse.authMethodTypes.includes(AuthenticationMethodType.OTP_EMAIL)) {
+  // AZDIGI: a customer who chose a password or passkey at registration sets it up now. The emailed code is granted
+  // later (sendPassword) or on the next sign-in, because the set-up pages only accept an account without any method.
+  const setupPath = authMethodResponse.authMethodTypes.length === 0 ? SETUP_PATHS.get(command.setup ?? "") : undefined;
+  if (otpFirstOrg && !setupPath && !hasPrimaryMethod && !authMethodResponse.authMethodTypes.includes(AuthenticationMethodType.OTP_EMAIL)) {
     const granted = await addOTPEmail({ serviceConfig, userId: user.userId })
       .then(() => true)
       .catch((error: unknown) => {
@@ -197,6 +207,13 @@ export async function sendVerification(command: VerifyUserByEmailCommand) {
     // remember the successful verification for this browser (signed with a server-only secret),
     // checks are done for users with invalid sessions and invalid userAgentId
     await setUserVerificationCheckCookie(user.userId);
+
+    if (setupPath) {
+      params.set("userId", user.userId);
+      params.set("initial", "true"); // /password/set: this browser has just verified the address, no second code
+      if (user.details?.resourceOwner) params.set("organization", user.details.resourceOwner);
+      return { redirect: `${setupPath}?${params}` };
+    }
 
     return { redirect: `/authenticator/set?${params}` };
   }

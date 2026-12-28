@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { getSessionCookieByLoginName } from "@/lib/server/cookies";
 import { createSessionAndUpdateCookie } from "@/lib/server/session-cookie";
+import { setUserVerificationCheckCookie } from "@/lib/server/verification-check";
+import { AuthenticationMethodType } from "@zitadel/proto/zitadel/user/v2/user_service_pb";
 import {
   createInviteCode,
   getSession,
@@ -469,6 +471,35 @@ describe("sendVerification in the OTP-first organisation (AZDIGI)", () => {
     const result = await sendVerification({ userId: "cust-1", code: "123456", isInvite: false });
 
     expect((result as { redirect: string }).redirect).toMatch(/^\/authenticator\/set\?/);
+  });
+
+  test.each([
+    ["password", "/password/set?"],
+    ["passkey", "/passkey/set?"],
+  ])("a customer who chose %s at registration sets it up after the code, in this browser", async (setup, path) => {
+    const zitadel = await import("@/lib/server/zitadel");
+    vi.mocked(listAuthenticationMethodTypes).mockResolvedValue({ authMethodTypes: [] } as any);
+
+    const result = (await sendVerification({ userId: "cust-1", code: "123456", isInvite: false, setup })) as any;
+
+    expect(result.redirect).toContain(path);
+    expect(new URLSearchParams(result.redirect.split("?")[1]).get("userId")).toBe("cust-1");
+    expect(setUserVerificationCheckCookie).toHaveBeenCalledWith("cust-1");
+    expect(zitadel.addOTPEmail).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ["password", [AuthenticationMethodType.OTP_EMAIL]],
+    ["constructor", []],
+    ["//evil.example", []],
+  ])("the choice %s is ignored with the methods %j", async (setup, authMethodTypes) => {
+    const zitadel = await import("@/lib/server/zitadel");
+    vi.mocked(listAuthenticationMethodTypes).mockResolvedValue({ authMethodTypes } as any);
+    vi.mocked(zitadel.addOTPEmail).mockResolvedValue({} as any);
+
+    const result = (await sendVerification({ userId: "cust-1", code: "123456", isInvite: false, setup })) as any;
+
+    expect(result.redirect).toMatch(/^\/otp\/email\?/);
   });
 
   test("staff (not OTP-first) without a primary method still go to the authenticator set-up", async () => {

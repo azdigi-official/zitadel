@@ -4,6 +4,7 @@ import { completeFlowOrGetUrl } from "@/lib/actions/flow";
 import { updateOrCreateSession } from "@/lib/actions/session";
 import { ENROLMENT_REFUSED, enrolmentAuthorizationError } from "@/lib/azdigi/enrolment-guard";
 import { rememberCodeStartedRegistration, wasStartedWithCode } from "@/lib/azdigi/passkey-registration-proof";
+import { hasVerifiedAddress } from "@/lib/azdigi/verified-address";
 import { getSessionCookieById } from "@/lib/server/cookies";
 import { getPublicHost } from "@/lib/server/host";
 import { createLogger } from "@/lib/server/logger";
@@ -117,6 +118,11 @@ export async function registerPasskeyLink(
 
     if (!userResponse || !userResponse.user) {
       return { error: "User not found" };
+    }
+
+    // AZDIGI: a registration link does not stand in for a verified address (lib/azdigi/verified-address.ts)
+    if (!(await hasVerifiedAddress(serviceConfig, currentUserId))) {
+      return { error: ENROLMENT_REFUSED };
     }
 
     // Create a session for the user to continue the flow after passkey registration

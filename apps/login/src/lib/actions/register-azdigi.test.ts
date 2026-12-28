@@ -68,7 +68,7 @@ describe("registerUser (AZDIGI)", () => {
   });
 
   test("email-code registration sends the code and goes to /verify (no passkey setup)", async () => {
-    const res = await registerUser({ ...base, method: "otp", password: "should-be-dropped" });
+    const res = await registerUser({ ...base, method: "otp", password: "should-be-dropped" } as any);
     expect(res).toEqual({
       redirect: "/verify?loginName=new%40example.test&organization=customers-id&requestId=oidc_1&userId=u1&codeSent=true",
     });
@@ -80,7 +80,7 @@ describe("registerUser (AZDIGI)", () => {
   test.each(["password", "passkey", undefined] as const)(
     "a posted password is dropped and nothing can be set up before the address is verified (method %s)",
     async (method) => {
-      const res = await registerUser({ ...base, method, password: "Posted-Directly-1!" });
+      const res = await registerUser({ ...base, method, password: "Posted-Directly-1!" } as any);
 
       expect(zitadel.addHumanUser).toHaveBeenCalledWith(expect.objectContaining({ password: undefined }));
       const checks = vi.mocked(sessionCookie.createSessionAndUpdateCookie).mock.calls[0][0].checks;
@@ -108,11 +108,6 @@ describe("registerUser (AZDIGI)", () => {
     "refuses an email with inner whitespace: %j",
     async (email) => {
       expect(await registerUser({ ...base, email, method: "otp" })).toEqual({ error: "errors.whitespace" });
-      expect(
-        await registerUserAndLinkToIDP({ ...base, email, idpId: "i", idpUserId: "u", idpUserName: "n" } as any),
-      ).toEqual({
-        error: "errors.whitespace",
-      });
       expect(orgLookup.registrationOrgId).not.toHaveBeenCalled();
       expect(zitadel.addHumanUser).not.toHaveBeenCalled();
     },

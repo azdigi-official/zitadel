@@ -34,6 +34,8 @@ export function VerifyForm({ userId, loginName, organization, requestId, code, i
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const codeSent = searchParams.get("codeSent") === "true";
+  // AZDIGI: the way to sign in chosen at registration, set up right after the address is verified
+  const setup = searchParams.get("setup") ?? undefined;
 
   const { register, handleSubmit, formState } = useForm<Inputs>({
     mode: "onChange",
@@ -101,6 +103,7 @@ export function VerifyForm({ userId, loginName, organization, requestId, code, i
           loginName: loginName,
           organization: organization,
           requestId: requestId,
+          setup,
         });
 
         handleServerActionResponse(response, router, setSamlData, setError);
@@ -110,7 +113,7 @@ export function VerifyForm({ userId, loginName, organization, requestId, code, i
         setLoading(false);
       }
     },
-    [isInvite, userId, loginName, organization, requestId, router, t],
+    [isInvite, userId, loginName, organization, requestId, setup, router, t],
   );
 
   useEffect(() => {

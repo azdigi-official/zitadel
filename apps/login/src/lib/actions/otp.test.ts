@@ -5,6 +5,11 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 
 vi.mock("@/lib/server/zitadel", () => ({
   getSession: vi.fn(),
+  // AZDIGI: the address of the account is verified (lib/azdigi/enrolment-guard.ts asks first)
+  getUserByID: vi.fn(async () => ({
+    user: { type: { case: "human", value: { email: { email: "user@example.com", isVerified: true } } } },
+  })),
+  getUserMetadata: vi.fn(),
   addOTPEmail: vi.fn(),
   addOTPSMS: vi.fn(),
 }));
