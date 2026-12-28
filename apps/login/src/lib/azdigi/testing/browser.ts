@@ -68,7 +68,9 @@ export const sessionCookieMock = () => {
   return {
     createSessionAndUpdateCookie: vi.fn(async ({ checks }: any) => {
       const by = checks.user.search;
-      const user = Array.from(world.zitadel.users.values()).find((u) => (by.case === "userId" ? u.id : u.email) === by.value);
+      const user = Array.from(world.zitadel.users.values()).find(
+        (u) => (by.case === "userId" ? u.id : u.email) === by.value,
+      );
       return { session: open(user!.id) };
     }),
     createSessionForIdpAndUpdateCookie: vi.fn(async ({ userId }: any) => {

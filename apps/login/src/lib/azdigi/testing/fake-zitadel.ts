@@ -162,7 +162,11 @@ export class FakeZitadel {
     }),
     listUsers: ({ queries }) => {
       const email = JSON.stringify(queries, (_k, v) => (typeof v === "bigint" ? v.toString() : v)).toLowerCase();
-      return { result: Array.from(this.users.values()).filter((u) => email.includes(`"${u.email}"`)).map((u) => this.userPb(u)) };
+      return {
+        result: Array.from(this.users.values())
+          .filter((u) => email.includes(`"${u.email}"`))
+          .map((u) => this.userPb(u)),
+      };
     },
     addHumanUser: (req) => ({
       userId: this.addUser({
@@ -292,7 +296,11 @@ export class FakeZitadel {
     // sessions
     listSessions: ({ queries }) => {
       const userId = queries.find((q: any) => q.query.case === "userIdQuery")?.query.value.id;
-      return { sessions: Array.from(this.sessions.values()).filter((s) => s.userId === userId).map((s) => this.sessionPb(s)) };
+      return {
+        sessions: Array.from(this.sessions.values())
+          .filter((s) => s.userId === userId)
+          .map((s) => this.sessionPb(s)),
+      };
     },
     getSession: ({ sessionId, sessionToken }) => {
       const s = this.sessions.get(sessionId);
@@ -362,7 +370,9 @@ export class FakeZitadel {
       smsCode: u.otpSms,
       phone: u.phone?.phone,
       idpLinks: u.idpLinks.map((l) => l.userId),
-      sessions: Array.from(this.sessions.values()).filter((s) => s.userId === userId).map((s) => s.id),
+      sessions: Array.from(this.sessions.values())
+        .filter((s) => s.userId === userId)
+        .map((s) => s.id),
     };
   }
 }

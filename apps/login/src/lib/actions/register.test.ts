@@ -16,7 +16,6 @@ vi.mock("@/lib/server/zitadel", () => ({
 // AZDIGI: tested in lib/azdigi/idp-email.test.ts
 vi.mock("@/lib/azdigi/idp-email", () => ({ verifyEmailFromIdp: vi.fn(async () => true) }));
 
-
 // AZDIGI: the organisation rule and the creation refusal are tested in lib/azdigi/idp-org.test.ts
 vi.mock("@/lib/azdigi/idp-org", () => ({
   idpTargetOrg: vi.fn(async (_cfg: unknown, requested?: string) => requested),
@@ -90,7 +89,12 @@ describe("registerUserAndLinkToIDP", () => {
 
   test("links the external identity from the intent, not identity fields from the request", async () => {
     zitadel.retrieveIDPIntent.mockResolvedValue({
-      idpInformation: { idpId: "idp-from-intent", userId: "external-user-from-intent", userName: "intent-name", rawInformation: { hd: "example.com" } },
+      idpInformation: {
+        idpId: "idp-from-intent",
+        userId: "external-user-from-intent",
+        userName: "intent-name",
+        rawInformation: { hd: "example.com" },
+      },
       addHumanUser: verifiedEmail,
     });
 

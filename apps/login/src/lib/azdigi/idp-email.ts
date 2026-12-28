@@ -64,17 +64,17 @@ export async function verifyEmailFromIdp({
       userId,
       keepIdpIdentity: identity,
       redeem: async () => {
-    const issued = await userService.resendEmailCode(
-      create(ResendEmailCodeRequestSchema, {
-        userId,
-        verification: { case: "returnCode", value: create(ReturnEmailVerificationCodeSchema, {}) },
-      }),
-      {},
-    );
-    if (!issued.verificationCode) {
-      throw new Error("no verification code returned");
-    }
-    await userService.verifyEmail({ userId, verificationCode: issued.verificationCode }, {});
+        const issued = await userService.resendEmailCode(
+          create(ResendEmailCodeRequestSchema, {
+            userId,
+            verification: { case: "returnCode", value: create(ReturnEmailVerificationCodeSchema, {}) },
+          }),
+          {},
+        );
+        if (!issued.verificationCode) {
+          throw new Error("no verification code returned");
+        }
+        await userService.verifyEmail({ userId, verificationCode: issued.verificationCode }, {});
       },
     });
     logger.info("email marked verified from the identity provider", { userId });

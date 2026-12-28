@@ -1,8 +1,8 @@
 "use server";
 
 import { enrolmentAuthorizationError } from "@/lib/azdigi/enrolment-guard";
-import { verifyEmailFromIdp } from "@/lib/azdigi/idp-email";
 import { createAccountForCodeStep, startIdpCodeStep } from "@/lib/azdigi/idp-code-step";
+import { verifyEmailFromIdp } from "@/lib/azdigi/idp-email";
 import { intentMailbox, providerRunsMailbox } from "@/lib/azdigi/idp-mailbox";
 import { idpCreationRefusal, idpTargetOrg } from "@/lib/azdigi/idp-org";
 import { registeredMethodsOf } from "@/lib/azdigi/issue";

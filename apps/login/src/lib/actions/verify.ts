@@ -172,8 +172,15 @@ export async function sendVerification(command: VerifyUserByEmailCommand) {
   // AZDIGI: a customer who chose a password or passkey at registration sets it up now. The emailed code is granted
   // later (sendPassword) or on the next sign-in, because the set-up pages only accept an account without any method.
   const setupPath =
-    !verification.cleaned && authMethodResponse.authMethodTypes.length === 0 ? SETUP_PATHS.get(command.setup ?? "") : undefined;
-  if (otpFirstOrg && !setupPath && !hasPrimaryMethod && !authMethodResponse.authMethodTypes.includes(AuthenticationMethodType.OTP_EMAIL)) {
+    !verification.cleaned && authMethodResponse.authMethodTypes.length === 0
+      ? SETUP_PATHS.get(command.setup ?? "")
+      : undefined;
+  if (
+    otpFirstOrg &&
+    !setupPath &&
+    !hasPrimaryMethod &&
+    !authMethodResponse.authMethodTypes.includes(AuthenticationMethodType.OTP_EMAIL)
+  ) {
     const granted = await addOTPEmail({ serviceConfig, userId: user.userId })
       .then(() => true)
       .catch((error: unknown) => {

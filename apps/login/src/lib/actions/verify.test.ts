@@ -8,7 +8,6 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { getSessionCookieByLoginName } from "@/lib/server/cookies";
 import { createSessionAndUpdateCookie } from "@/lib/server/session-cookie";
 import { setUserVerificationCheckCookie } from "@/lib/server/verification-check";
-import { AuthenticationMethodType } from "@zitadel/proto/zitadel/user/v2/user_service_pb";
 import {
   createInviteCode,
   getSession,
@@ -17,6 +16,7 @@ import {
   verifyEmail,
   sendEmailCode as zitadelSendEmailCode,
 } from "@/lib/server/zitadel";
+import { AuthenticationMethodType } from "@zitadel/proto/zitadel/user/v2/user_service_pb";
 import { cookies, headers } from "next/headers";
 
 // Mock dependencies

@@ -1,5 +1,5 @@
-import { IDPType } from "@zitadel/proto/zitadel/idp/v2/idp_pb";
 import type { retrieveIDPIntent } from "@/lib/server/zitadel";
+import { IDPType } from "@zitadel/proto/zitadel/idp/v2/idp_pb";
 
 type Intent = Awaited<ReturnType<typeof retrieveIDPIntent>>;
 
