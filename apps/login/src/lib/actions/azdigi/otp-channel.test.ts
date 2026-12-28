@@ -13,13 +13,22 @@ vi.mock("@/lib/server/session", () => ({ loadMostRecentSession: vi.fn() }));
 vi.mock("@/lib/server/zitadel", () => ({
   addOTPSMS: vi.fn(),
   getUserByID: vi.fn(),
+  getUserMetadata: vi.fn(),
   listAuthenticationMethodTypes: vi.fn(),
   setUserMetadata: vi.fn(),
 }));
 
 const cfg = { baseUrl: "http://api" };
-const human = (verified: boolean) => ({
-  user: { type: { case: "human", value: { phone: { phone: "+84901234567", isVerified: verified } } } },
+const human = (verified: boolean, emailVerified = true) => ({
+  user: {
+    type: {
+      case: "human",
+      value: {
+        email: { email: "a@b.c", isVerified: emailVerified },
+        phone: { phone: "+84901234567", isVerified: verified },
+      },
+    },
+  },
 });
 
 describe("setOtpChannel", () => {
@@ -70,6 +79,13 @@ describe("setOtpChannel", () => {
     });
     vi.mocked(session.loadMostRecentSession).mockResolvedValue(undefined);
     expect(await setOtpChannel({ channel: "email", loginName: "a@b.c" })).toEqual({ error: "errors.noSession" });
+  });
+
+  test("no phone code is granted on an account whose address is not verified: the phone may be somebody else's", async () => {
+    vi.mocked(zitadel.getUserByID).mockResolvedValue(human(true, false) as any);
+    expect(await setOtpChannel({ channel: "zalo", loginName: "a@b.c" })).toHaveProperty("error");
+    expect(zitadel.addOTPSMS).not.toHaveBeenCalled();
+    expect(zitadel.setUserMetadata).not.toHaveBeenCalled();
   });
 
   test("a phone channel that is not offered is refused before anything is written (Zalo-only, or SMS off)", async () => {
