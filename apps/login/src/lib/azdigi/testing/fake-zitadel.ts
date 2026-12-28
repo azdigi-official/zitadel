@@ -17,6 +17,8 @@ const notFound = () => new ConnectError("not found", Code.NotFound);
 export type FakeUser = {
   id: string;
   org: string;
+  /** the login name; Zitadel allows each only once, addresses as often as people like */
+  username: string;
   email: string;
   verified: boolean;
   password?: string;
@@ -66,6 +68,7 @@ export class FakeZitadel {
     const full: FakeUser = {
       id,
       org: CUSTOMERS,
+      username: user.email,
       verified: false,
       passkeys: [],
       u2f: [],
@@ -85,6 +88,14 @@ export class FakeZitadel {
     if (full.password && !full.passwordChanged) full.passwordChanged = now() - 60_000;
     this.users.set(id, full);
     return full;
+  }
+
+  private addUnique(user: Partial<FakeUser> & { email: string }): FakeUser {
+    const name = (user.username ?? user.email).toLowerCase();
+    if (Array.from(this.users.values()).some((u) => u.username.toLowerCase() === name)) {
+      throw new ConnectError("User already exists", Code.AlreadyExists);
+    }
+    return this.addUser(user);
   }
 
   addSession(userId: string, factors: FakeSession["factors"] = {}): FakeSession {
@@ -144,8 +155,8 @@ export class FakeZitadel {
     return {
       userId: u.id,
       state: u.state,
-      preferredLoginName: u.email,
-      loginNames: [u.email],
+      preferredLoginName: u.username,
+      loginNames: [u.username],
       details: { resourceOwner: u.org, sequence: BigInt(u.events.length) },
       type: {
         case: "human" as const,
@@ -167,7 +178,7 @@ export class FakeZitadel {
       creationDate: ts(now()),
       changeDate: ts(now()),
       factors: {
-        user: { id: u.id, loginName: u.email, organizationId: u.org, verifiedAt: ts(now()) },
+        user: { id: u.id, loginName: u.username, organizationId: u.org, verifiedAt: ts(now()) },
         password: at(s.factors.password),
         webAuthN: s.factors.webAuthN === undefined ? undefined : { ...at(s.factors.webAuthN), userVerified: true },
         intent: at(s.factors.intent),
@@ -198,16 +209,38 @@ export class FakeZitadel {
       user: this.userPb(this.user(userId)),
       details: { resourceOwner: this.user(userId).org },
     }),
-    listUsers: ({ queries }) => {
-      const email = JSON.stringify(queries, (_k, v) => (typeof v === "bigint" ? v.toString() : v)).toLowerCase();
+    listUsers: ({ queries, query }) => {
+      const same = (a: string | undefined, b: string) => a?.toLowerCase() === b.toLowerCase();
+      const matches = (u: FakeUser, { query: q }: any): boolean => {
+        switch (q.case) {
+          case "loginNameQuery":
+            return same(u.username, q.value.loginName);
+          case "userNameQuery":
+            return same(u.username, q.value.userName);
+          case "emailQuery":
+            return same(u.email, q.value.emailAddress);
+          case "phoneQuery":
+            return u.phone?.phone === q.value.number;
+          case "organizationIdQuery":
+            return u.org === q.value.organizationId;
+          case "orQuery":
+            return q.value.queries.some((inner: any) => matches(u, inner));
+          default:
+            throw new Error(`the fake Zitadel has no ${q.case}`);
+        }
+      };
+      const found = Array.from(this.users.values()).filter((u) => queries.every((q: any) => matches(u, q)));
       return {
-        result: Array.from(this.users.values())
-          .filter((u) => email.includes(`"${u.email.toLowerCase()}"`))
-          .map((u) => this.userPb(u)),
+        details: { totalResult: BigInt(found.length) },
+        result: found.slice(0, query?.limit || 100).map((u) => this.userPb(u)),
       };
     },
+    passwordReset: ({ userId }) => {
+      this.mails.push({ userId, code: this.newCode(this.user(userId)) });
+      return {};
+    },
     addHumanUser: (req) => ({
-      userId: this.addUser({
+      userId: this.addUnique({
         email: req.email.email,
         org: req.organization?.org?.value ?? CUSTOMERS,
         verified: req.email.verification?.case === "isVerified" && req.email.verification.value,
@@ -218,7 +251,8 @@ export class FakeZitadel {
     createUser: (req) => {
       const human = req.userType.value;
       return {
-        id: this.addUser({
+        id: this.addUnique({
+          username: req.username || human.email.email,
           email: human.email.email,
           org: req.organizationId,
           verified: human.email.verification?.case === "isVerified" && human.email.verification.value,

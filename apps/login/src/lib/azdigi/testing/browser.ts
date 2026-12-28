@@ -23,7 +23,7 @@ export function otherBrowser() {
 
 const cookie = (id: string) => {
   const s = world.zitadel.sessions.get(id);
-  const loginName = s && world.zitadel.users.get(s.userId)?.email;
+  const loginName = s && world.zitadel.users.get(s.userId)?.username;
   return {
     id,
     token: s?.token ?? "ended",
@@ -69,7 +69,7 @@ export const sessionCookieMock = () => {
     createSessionAndUpdateCookie: vi.fn(async ({ checks }: any) => {
       const by = checks.user.search;
       const user = Array.from(world.zitadel.users.values()).find(
-        (u) => (by.case === "userId" ? u.id : u.email) === by.value,
+        (u) => (by.case === "userId" ? u.id : u.username) === by.value,
       );
       return { session: open(user!.id) };
     }),
