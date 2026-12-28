@@ -102,6 +102,13 @@ describe("typing an address", () => {
     expect(await search(ADDRESS)).toBe("errors.multipleUsersFound");
   });
 
+  test("a verified address does not decide between two accounts with the same phone number", async () => {
+    const phone = { phone: "+84900000000", isVerified: true };
+    add({ username: "a@gmail.com", email: "a@gmail.com", phone });
+    add({ username: "b@gmail.com", email: "b@gmail.com", phone, verified: true });
+    expect(await search(phone.phone)).toBe("errors.multipleUsersFound");
+  });
+
   test("staff and login names that are no address are found as before", async () => {
     const staff = add({ username: "staff@azdigi.com", email: "new-staff@azdigi.com", verified: true, org: STAFF });
     expect(await search("staff@azdigi.com")).toEqual([staff.id]);

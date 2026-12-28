@@ -55,6 +55,7 @@ describe("registerUser (AZDIGI)", () => {
     vi.clearAllMocks();
     vi.mocked(orgLookup.registrationOrgId).mockResolvedValue("customers-id");
     vi.mocked(zitadel.getLoginSettings).mockResolvedValue({ allowRegister: true, allowLocalAuthentication: true } as any);
+    vi.mocked(zitadel.listUsers).mockResolvedValue({ result: [] } as any);
     vi.mocked(zitadel.addHumanUser).mockResolvedValue({ userId: "u1" } as any);
     vi.mocked(zitadel.getUserByID).mockResolvedValue({ user: { userId: "u1", type: { case: "human", value: {} } } } as any);
     vi.mocked(sessionCookie.createSessionAndUpdateCookie).mockResolvedValue({

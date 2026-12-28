@@ -20,7 +20,6 @@ import { getAllSessions } from "@/lib/server/cookies";
 import { createLogger } from "@/lib/server/logger";
 import { createServiceForHost } from "@/lib/server/service";
 import {
-  getLoginSettings,
   getPasswordComplexitySettings,
   getUserByID,
   listAuthenticationMethodTypes,
@@ -35,7 +34,7 @@ import { AuthFactorState, HumanUser } from "@zitadel/proto/zitadel/user/v2/user_
 import { AuthenticationMethodType, AuthFactors, UserService } from "@zitadel/proto/zitadel/user/v2/user_service_pb";
 import { randomBytes } from "crypto";
 import { holderIsProven, rememberVerifiedAddress } from "./address-history";
-import { isOtpFirstOrg } from "./org-lookup";
+import { isSelfRegistrationOrg } from "./self-registration";
 import { CREDENTIAL_CLEANUP_KEY, credentialCleanupPending } from "./verified-address";
 
 const logger = createLogger("azdigi-first-verification");
@@ -120,21 +119,6 @@ export async function verifyAddress({
     logger.error("removing the ways to sign in from before the first verification failed", { userId, error: String(error) });
     throw new CredentialCleanupError(error);
   }
-}
-
-/**
- * Only organisations people can register in: nobody can put an account in a stranger's name into the others, where
- * accounts are created by an administrator and people are invited.
- */
-async function isSelfRegistrationOrg(serviceConfig: ServiceConfig, organization: string | undefined): Promise<boolean> {
-  if (await isOtpFirstOrg(serviceConfig, organization)) {
-    return true;
-  }
-  const settings = await getLoginSettings({ serviceConfig, organization, fresh: true });
-  if (!settings) {
-    throw new Error("login settings not readable");
-  }
-  return settings.allowRegister;
 }
 
 /** Has the session proven anything beyond knowing the account's name? */

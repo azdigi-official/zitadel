@@ -967,6 +967,7 @@ describe("processIDPCallback", () => {
         serviceConfig: { baseUrl: "https://api.example.com" },
         email: "test@example.com",
         organizationId: "org123",
+        all: true,
       });
       expect(mockAddIDPLink).toHaveBeenCalledWith({
         serviceConfig: { baseUrl: "https://api.example.com" },
@@ -1494,6 +1495,7 @@ describe("processIDPCallback", () => {
         serviceConfig: { baseUrl: "https://api.example.com" },
         email: "test@example.com",
         organizationId: "customers-org",
+        all: true,
       });
       expect(mockVerifyEmailFromIdp).toHaveBeenCalledWith(
         expect.objectContaining({ userId: "found123", providerEmailVerified: true }),

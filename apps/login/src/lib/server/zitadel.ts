@@ -1,5 +1,6 @@
 import "server-only";
 
+import { accountForTypedAddress, preferVerified } from "@/lib/azdigi/account-lookup";
 import { createConnectTransport } from "@connectrpc/connect-node";
 import { Client, create, Duration } from "@zitadel/client";
 import { makeReqCtx } from "@zitadel/client/v2";
@@ -659,11 +660,23 @@ export type ListUsersCommand = WithServiceConfig<{
   email?: string;
   phone?: string;
   organizationId?: string;
+  /** AZDIGI: up to 1000 matches instead of the two that tell one account from several */
+  all?: boolean;
 }>;
 
 const userLookupQuery = { limit: 2 };
+// AZDIGI: an address can be on many accounts; the one that verified it must not fall off the end (account-lookup.ts)
+const allUsersQuery = { limit: 1000 };
 
-export async function listUsers({ serviceConfig, loginName, userName, phone, email, organizationId }: ListUsersCommand) {
+export async function listUsers({
+  serviceConfig,
+  loginName,
+  userName,
+  phone,
+  email,
+  organizationId,
+  all,
+}: ListUsersCommand) {
   const queries: SearchQuery[] = [];
 
   // loginnames, usernames and emails are matched case insensitively, mirroring how
@@ -750,7 +763,7 @@ export async function listUsers({ serviceConfig, loginName, userName, phone, ema
 
   const userService: Client<typeof UserService> = await createServiceForHost(UserService, serviceConfig);
 
-  return userService.listUsers({ query: userLookupQuery, queries });
+  return userService.listUsers({ query: all ? allUsersQuery : userLookupQuery, queries });
 }
 
 export type SearchUsersCommand = WithServiceConfig<{
@@ -844,7 +857,19 @@ export async function searchUsers({
   }
 
   if (loginNameResult.result.length == 1) {
-    return loginNameResult;
+    // AZDIGI: customers can take somebody else's address as their login name (lib/azdigi/account-lookup.ts)
+    if (suffix || loginSettings.disableLoginWithEmail) {
+      return loginNameResult;
+    }
+    const account = await accountForTypedAddress({
+      serviceConfig,
+      typed: searchValue,
+      match: loginNameResult.result[0],
+      organizationId,
+    });
+    if (account) {
+      return { ...loginNameResult, result: [account] };
+    }
   }
 
   const emailAndPhoneQueries: SearchQuery[] = [];
@@ -895,7 +920,7 @@ export async function searchUsers({
   }
 
   const emailOrPhoneResult = await userService.listUsers({
-    query: userLookupQuery,
+    query: allUsersQuery,
     queries: emailAndPhoneQueries,
   });
 
@@ -903,12 +928,15 @@ export async function searchUsers({
     return { error: t("errors.errorOccured") };
   }
 
-  if (emailOrPhoneResult.result.length > 1) {
+  // AZDIGI: customers can put somebody else's address on their account, unverified
+  const accounts = searchValue.includes("@") ? preferVerified(emailOrPhoneResult.result) : emailOrPhoneResult.result;
+
+  if (accounts.length > 1) {
     return { error: t("errors.multipleUsersFound") };
   }
 
-  if (emailOrPhoneResult.result.length == 1) {
-    return emailOrPhoneResult;
+  if (accounts.length == 1) {
+    return { ...emailOrPhoneResult, result: accounts };
   }
 
   // No users found - return empty result, not an error

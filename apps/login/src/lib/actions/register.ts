@@ -1,6 +1,7 @@
 "use server";
 
 import { completeFlowOrGetUrl } from "@/lib/actions/flow";
+import { addressIsTaken } from "@/lib/azdigi/account-lookup";
 import { createAccountForCodeStep, startIdpCodeStep } from "@/lib/azdigi/idp-code-step";
 import { verifyEmailFromIdp } from "@/lib/azdigi/idp-email";
 import { intentMailbox, providerRunsMailbox } from "@/lib/azdigi/idp-mailbox";
@@ -108,6 +109,13 @@ export async function registerUser(
 
   if (command.method === "password" && !loginSettings.allowLocalAuthentication) {
     return { error: t("errors.localAuthenticationNotAllowed") };
+  }
+
+  // AZDIGI: a second account for a verified address would leave its owner with an ambiguous sign-in. The login name of
+  // the first may be another one, so Zitadel does not refuse it; the answer is the one for a taken login name.
+  if (await addressIsTaken(serviceConfig, command.email, organization).catch(() => true)) {
+    logger.info("Registration refused, the address is taken or could not be checked");
+    return { error: t("errors.couldNotCreateUser") };
   }
 
   // AZDIGI: the account starts without any way to sign in, whatever the request carries. A password or passkey stored

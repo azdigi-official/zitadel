@@ -1,5 +1,6 @@
 "use server";
 
+import { preferVerified } from "@/lib/azdigi/account-lookup";
 import { rememberVerifiedAddress } from "@/lib/azdigi/address-history";
 import { enrolmentAuthorizationError } from "@/lib/azdigi/enrolment-guard";
 import { createAccountForCodeStep, startIdpCodeStep } from "@/lib/azdigi/idp-code-step";
@@ -555,7 +556,10 @@ async function handleAutoLinking(ctx: IDPHandlerContext): Promise<IDPHandlerResu
     if (!linkOrg) {
       foundUser = null;
     } else if (options.autoLinking === AutoLinkingOption.EMAIL && email && emailVerified) {
-      foundUser = await listUsers({ serviceConfig, email, organizationId: linkOrg }).then(onlyMatch);
+      foundUser = await listUsers({ serviceConfig, email, organizationId: linkOrg, all: true }).then((response) =>
+        // AZDIGI: strangers may carry the address on their accounts, unverified
+        onlyMatch({ result: preferVerified(response.result ?? []) }),
+      );
     } else if (options.autoLinking === AutoLinkingOption.USERNAME) {
       foundUser = await listUsers({
         serviceConfig,
