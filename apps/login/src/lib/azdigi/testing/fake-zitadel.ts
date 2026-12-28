@@ -1,0 +1,379 @@
+// A small in-memory Zitadel for tests that have to look at the account afterwards ("does the old password still
+// work?") instead of at the calls that were made. It answers at the level of the API clients, so the wrappers in
+// lib/server/zitadel.ts run for real. Only what the verification and Google flows use exists; anything else throws.
+import { Code, ConnectError } from "@connectrpc/connect";
+import { AuthFactorState } from "@zitadel/proto/zitadel/user/v2/user_pb";
+import { AuthenticationMethodType as M } from "@zitadel/proto/zitadel/user/v2/user_service_pb";
+
+export const CUSTOMERS = "customers-id";
+export const STAFF = "internal-id";
+export const GOOGLE = "google-idp";
+
+const now = () => Date.now();
+const ts = (ms: number) => ({ seconds: BigInt(Math.floor(ms / 1000)), nanos: (ms % 1000) * 1_000_000 });
+const notFound = () => new ConnectError("not found", Code.NotFound);
+
+export type FakeUser = {
+  id: string;
+  org: string;
+  email: string;
+  verified: boolean;
+  password?: string;
+  passwordChanged?: number;
+  passwordChangeRequired?: boolean;
+  passkeys: string[];
+  u2f: { id: string; ready: boolean }[];
+  totp: boolean;
+  recoveryCodes: boolean;
+  otpSms: boolean;
+  otpEmail: boolean;
+  idpLinks: { idpId: string; userId: string; userName: string }[];
+  phone?: { phone: string; isVerified: boolean };
+  metadata: Record<string, string>;
+  code?: string;
+  state: number;
+};
+
+export type FakeSession = {
+  id: string;
+  token: string;
+  userId: string;
+  factors: Partial<Record<"password" | "webAuthN" | "intent" | "totp" | "otpSms" | "otpEmail", number>>;
+};
+
+export class FakeZitadel {
+  users = new Map<string, FakeUser>();
+  sessions = new Map<string, FakeSession>();
+  intents = new Map<string, any>();
+  mails: { userId: string; code: string }[] = [];
+  /** method name → error to throw, once per entry */
+  fail: Record<string, number> = {};
+  /** runs before a method answers; lets a test act in between, the way a second browser would */
+  onCall?: (method: string) => void;
+  calls: string[] = [];
+  idp = { id: GOOGLE, name: "Google", type: 10, config: { options: {} as Record<string, unknown> } };
+  private seq = 0;
+
+  addUser(user: Partial<FakeUser> & { email: string }): FakeUser {
+    const id = user.id ?? `u${++this.seq}`;
+    const full: FakeUser = {
+      id,
+      org: CUSTOMERS,
+      verified: false,
+      passkeys: [],
+      u2f: [],
+      totp: false,
+      recoveryCodes: false,
+      otpSms: false,
+      otpEmail: false,
+      idpLinks: [],
+      metadata: {},
+      state: 1,
+      ...user,
+    };
+    if (full.password && !full.passwordChanged) full.passwordChanged = now() - 60_000;
+    this.users.set(id, full);
+    return full;
+  }
+
+  addSession(userId: string, factors: FakeSession["factors"] = {}): FakeSession {
+    const id = `s${++this.seq}`;
+    const session = { id, token: `t-${id}`, userId, factors };
+    this.sessions.set(id, session);
+    return session;
+  }
+
+  methods(u: FakeUser): M[] {
+    const out: M[] = [];
+    if (u.password) out.push(M.PASSWORD);
+    if (u.passkeys.length) out.push(M.PASSKEY);
+    if (u.idpLinks.length) out.push(M.IDP);
+    if (u.totp) out.push(M.TOTP);
+    if (u.u2f.some((k) => k.ready)) out.push(M.U2F);
+    if (u.otpSms) out.push(M.OTP_SMS);
+    if (u.otpEmail) out.push(M.OTP_EMAIL);
+    if (u.recoveryCodes) out.push(M.RECOVERY_CODE);
+    return out;
+  }
+
+  private user(id: string): FakeUser {
+    const user = this.users.get(id);
+    if (!user) throw notFound();
+    return user;
+  }
+
+  private userPb(u: FakeUser) {
+    return {
+      userId: u.id,
+      state: u.state,
+      preferredLoginName: u.email,
+      loginNames: [u.email],
+      details: { resourceOwner: u.org },
+      type: {
+        case: "human" as const,
+        value: {
+          email: { email: u.email, isVerified: u.verified },
+          phone: u.phone,
+          passwordChanged: u.passwordChanged ? ts(u.passwordChanged) : undefined,
+          passwordChangeRequired: !!u.passwordChangeRequired,
+        },
+      },
+    };
+  }
+
+  sessionPb(s: FakeSession) {
+    const u = this.user(s.userId);
+    const at = (ms: number | undefined) => (ms === undefined ? undefined : { verifiedAt: ts(ms) });
+    return {
+      id: s.id,
+      creationDate: ts(now()),
+      changeDate: ts(now()),
+      factors: {
+        user: { id: u.id, loginName: u.email, organizationId: u.org, verifiedAt: ts(now()) },
+        password: at(s.factors.password),
+        webAuthN: s.factors.webAuthN === undefined ? undefined : { ...at(s.factors.webAuthN), userVerified: true },
+        intent: at(s.factors.intent),
+        totp: at(s.factors.totp),
+        otpSms: at(s.factors.otpSms),
+        otpEmail: at(s.factors.otpEmail),
+      },
+    };
+  }
+
+  private newCode(u: FakeUser): string {
+    u.code = `CODE${++this.seq}`;
+    return u.code;
+  }
+
+  private redeem(id: string, code: string) {
+    const u = this.user(id);
+    if (!u.code || u.code !== code) throw new ConnectError("invalid code", Code.InvalidArgument);
+    u.code = undefined;
+    u.verified = true;
+    return {};
+  }
+
+  private api: Record<string, (req: any) => any> = {
+    // users
+    getUserByID: ({ userId }) => ({
+      user: this.userPb(this.user(userId)),
+      details: { resourceOwner: this.user(userId).org },
+    }),
+    listUsers: ({ queries }) => {
+      const email = JSON.stringify(queries, (_k, v) => (typeof v === "bigint" ? v.toString() : v)).toLowerCase();
+      return { result: [...this.users.values()].filter((u) => email.includes(`"${u.email}"`)).map((u) => this.userPb(u)) };
+    },
+    addHumanUser: (req) => ({
+      userId: this.addUser({
+        email: req.email.email,
+        org: req.organization?.org?.value ?? CUSTOMERS,
+        verified: req.email.verification?.case === "isVerified" && req.email.verification.value,
+        password: req.passwordType?.case === "password" ? req.passwordType.value.password : undefined,
+        idpLinks: (req.idpLinks ?? []).map((l: any) => ({ idpId: l.idpId, userId: l.userId, userName: l.userName })),
+      }).id,
+    }),
+    createUser: (req) => {
+      const human = req.userType.value;
+      return {
+        id: this.addUser({
+          email: human.email.email,
+          org: req.organizationId,
+          verified: human.email.verification?.case === "isVerified" && human.email.verification.value,
+          idpLinks: (human.idpLinks ?? []).map((l: any) => ({ idpId: l.idpId, userId: l.userId, userName: l.userName })),
+        }).id,
+      };
+    },
+    listAuthenticationMethodTypes: ({ userId }) => ({ authMethodTypes: this.methods(this.user(userId)) }),
+    sendEmailCode: ({ userId }) => {
+      this.mails.push({ userId, code: this.newCode(this.user(userId)) });
+      return {};
+    },
+    resendEmailCode: ({ userId, verification }) => {
+      const code = this.newCode(this.user(userId));
+      if (verification?.case === "returnCode") return { verificationCode: code };
+      this.mails.push({ userId, code });
+      return {};
+    },
+    createInviteCode: ({ userId }) => {
+      this.mails.push({ userId, code: this.newCode(this.user(userId)) });
+      return {};
+    },
+    verifyEmail: ({ userId, verificationCode }) => this.redeem(userId, verificationCode),
+    verifyInviteCode: ({ userId, verificationCode }) => this.redeem(userId, verificationCode),
+    setPassword: ({ userId, newPassword }) => {
+      const u = this.user(userId);
+      u.password = newPassword.password;
+      u.passwordChanged = now();
+      u.passwordChangeRequired = !!newPassword.changeRequired;
+      return {};
+    },
+    addOTPEmail: ({ userId }) => {
+      this.user(userId).otpEmail = true;
+      return {};
+    },
+    addIDPLink: ({ userId, idpLink }) => {
+      for (const u of this.users.values()) {
+        if (u.idpLinks.some((l) => l.idpId === idpLink.idpId && l.userId === idpLink.userId)) {
+          throw new ConnectError("already linked", Code.AlreadyExists);
+        }
+      }
+      this.user(userId).idpLinks.push({ ...idpLink });
+      return {};
+    },
+    listIDPLinks: ({ userId }) => ({ result: this.user(userId).idpLinks.map((l) => ({ ...l })) }),
+    removeIDPLink: ({ userId, idpId, linkedUserId }) => {
+      const u = this.user(userId);
+      const left = u.idpLinks.filter((l) => !(l.idpId === idpId && l.userId === linkedUserId));
+      if (left.length === u.idpLinks.length) throw notFound();
+      u.idpLinks = left;
+      return {};
+    },
+    listPasskeys: ({ userId }) => ({ result: this.user(userId).passkeys.map((id) => ({ id })) }),
+    removePasskey: ({ userId, passkeyId }) => {
+      const u = this.user(userId);
+      if (!u.passkeys.includes(passkeyId)) throw notFound();
+      u.passkeys = u.passkeys.filter((id) => id !== passkeyId);
+      return {};
+    },
+    listAuthenticationFactors: ({ userId, states }) => ({
+      result: this.user(userId)
+        .u2f.filter((k) => (states?.length ? states : [AuthFactorState.READY]).includes(k.ready ? 2 : 1))
+        .map((k) => ({ state: k.ready ? 2 : 1, type: { case: "u2f", value: { id: k.id } } })),
+    }),
+    removeU2F: ({ userId, u2fId }) => {
+      const u = this.user(userId);
+      u.u2f = u.u2f.filter((k) => k.id !== u2fId);
+      return {};
+    },
+    removeTOTP: ({ userId }) => {
+      const u = this.user(userId);
+      if (!u.totp) throw notFound();
+      u.totp = false;
+      return {};
+    },
+    removeOTPSMS: ({ userId }) => {
+      const u = this.user(userId);
+      if (!u.otpSms) throw notFound();
+      u.otpSms = false;
+      return {};
+    },
+    removeRecoveryCodes: ({ userId }) => {
+      this.user(userId).recoveryCodes = false;
+      return {};
+    },
+    removePhone: ({ userId }) => {
+      const u = this.user(userId);
+      if (!u.phone) throw notFound();
+      u.phone = undefined;
+      return {};
+    },
+    setUserMetadata: ({ userId, metadata }) => {
+      for (const { key, value } of metadata) this.user(userId).metadata[key] = new TextDecoder().decode(value);
+      return {};
+    },
+    deleteUserMetadata: ({ userId, keys }) => {
+      for (const key of keys) delete this.user(userId).metadata[key];
+      return {};
+    },
+    listUserMetadata: ({ userId }) => ({
+      metadata: Object.entries(this.user(userId).metadata).map(([key, value]) => ({
+        key,
+        value: new TextEncoder().encode(value),
+      })),
+    }),
+    // identity provider
+    retrieveIdentityProviderIntent: ({ idpIntentId }) => {
+      const intent = this.intents.get(idpIntentId);
+      if (!intent) throw notFound();
+      return intent;
+    },
+    getIDPByID: () => ({ idp: this.idp }),
+    // sessions
+    listSessions: ({ queries }) => {
+      const userId = queries.find((q: any) => q.query.case === "userIdQuery")?.query.value.id;
+      return { sessions: [...this.sessions.values()].filter((s) => s.userId === userId).map((s) => this.sessionPb(s)) };
+    },
+    getSession: ({ sessionId, sessionToken }) => {
+      const s = this.sessions.get(sessionId);
+      if (!s || s.token !== sessionToken) throw notFound();
+      return { session: this.sessionPb(s) };
+    },
+    deleteSession: ({ sessionId }) => {
+      this.sessions.delete(sessionId);
+      return {};
+    },
+    // settings
+    getLoginSettings: ({ ctx }) => {
+      const org = ctx?.resourceOwner?.value;
+      return {
+        settings: {
+          allowRegister: org === CUSTOMERS,
+          allowExternalIdp: org === CUSTOMERS,
+          allowLocalAuthentication: true,
+          allowUsernamePassword: true,
+          secondFactors: [],
+          multiFactors: [],
+        },
+      };
+    },
+    getActiveIdentityProviders: () => ({ identityProviders: [{ id: GOOGLE, name: "Google" }] }),
+    getPasswordComplexitySettings: () => ({
+      settings: { minLength: BigInt(10), requiresSymbol: true, requiresNumber: true },
+    }),
+    getSecuritySettings: () => ({ settings: {} }),
+    listOrganizations: ({ queries }) => {
+      const name = queries[0].query.value.name;
+      return { result: name === "AZDIGI Customers" ? [{ id: CUSTOMERS }] : [] };
+    },
+  };
+
+  /** Stand-in for createServiceForHost: every service answers from the same state. */
+  service() {
+    return new Proxy(
+      {},
+      {
+        get: (_t, method: string) => {
+          if (method === "then") return undefined;
+          return async (req: any) => {
+            this.calls.push(method);
+            this.onCall?.(method);
+            if (this.fail[method] > 0) {
+              this.fail[method]--;
+              throw new ConnectError(`${method} failed`, Code.Unavailable);
+            }
+            if (!this.api[method]) throw new Error(`the fake Zitadel has no ${method}`);
+            return this.api[method](req);
+          };
+        },
+      },
+    );
+  }
+
+  /** What an outsider who set the account up can still sign in with. */
+  usableBy(userId: string, attackerPassword: string) {
+    const u = this.user(userId);
+    return {
+      password: u.password === attackerPassword,
+      passkeys: u.passkeys,
+      securityKeys: u.u2f.map((k) => k.id),
+      totp: u.totp,
+      recoveryCodes: u.recoveryCodes,
+      smsCode: u.otpSms,
+      phone: u.phone?.phone,
+      idpLinks: u.idpLinks.map((l) => l.userId),
+      sessions: [...this.sessions.values()].filter((s) => s.userId === userId).map((s) => s.id),
+    };
+  }
+}
+
+export const NOTHING = {
+  password: false,
+  passkeys: [],
+  securityKeys: [],
+  totp: false,
+  recoveryCodes: false,
+  smsCode: false,
+  phone: undefined,
+  idpLinks: [],
+  sessions: [],
+};
