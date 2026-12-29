@@ -73,9 +73,12 @@ export const sessionCookieMock = () => {
       );
       return { session: open(user!.id) };
     }),
-    createSessionForIdpAndUpdateCookie: vi.fn(async ({ userId }: any) => {
-      // Zitadel only accepts the intent for a user the external identity is linked to
-      if (!world.zitadel.users.get(userId)?.idpLinks.length) throw new Error("identity not linked");
+    createSessionForIdpAndUpdateCookie: vi.fn(async ({ userId, idpIntent }: any) => {
+      // An intent that names its user is accepted for that user, without a look at the link (measured on Zitadel
+      // 4.20.5). Only for one that names nobody does the external identity have to be linked.
+      const named = world.zitadel.intents.get(idpIntent?.idpIntentId)?.userId;
+      const linked = !!world.zitadel.users.get(userId)?.idpLinks.length;
+      if (named ? named !== userId : !linked) throw new Error("identity not linked");
       return open(userId, { intent: Date.now() });
     }),
   };

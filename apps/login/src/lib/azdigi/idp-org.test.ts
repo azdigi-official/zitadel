@@ -52,16 +52,21 @@ describe("idpCreationRefusal", () => {
     expect(listUsers).not.toHaveBeenCalled();
   });
 
-  test("refuses an address that already has an account in the org", async () => {
-    listUsers.mockResolvedValue({ result: [{ userId: "u1" }] });
+  const user = (isVerified: boolean) => ({ type: { case: "human", value: { email: { email: "a@b.c", isVerified } } } });
+
+  test("refuses an address that an account in the org has verified", async () => {
+    listUsers.mockResolvedValue({ result: [user(false), user(true)] });
     expect(
       await idpCreationRefusal({ serviceConfig: cfg, organizationId: "customers", email: "a@b.c", emailVerified: true }),
     ).toBe("email_taken");
-    expect(listUsers).toHaveBeenCalledWith({ serviceConfig: cfg, email: "a@b.c", organizationId: "customers" });
+    expect(listUsers).toHaveBeenCalledWith({ serviceConfig: cfg, email: "a@b.c", organizationId: "customers", all: true });
   });
 
-  test("allows a verified address without an account", async () => {
-    listUsers.mockResolvedValue({ result: [] });
+  test.each([
+    ["without an account", []],
+    ["that accounts only claim", [user(false), user(false)]],
+  ])("allows an address %s", async (_label, result) => {
+    listUsers.mockResolvedValue({ result });
     expect(
       await idpCreationRefusal({ serviceConfig: cfg, organizationId: "customers", email: "a@b.c", emailVerified: true }),
     ).toBeNull();

@@ -33,7 +33,15 @@ export type FakeUser = {
   idpLinks: { idpId: string; userId: string; userName: string }[];
   phone?: { phone: string; isVerified: boolean };
   metadata: Record<string, string>;
+  /** codes that wait to be redeemed, one per kind; only the first belongs to the address */
   code?: string;
+  resetCode?: string;
+  inviteCode?: string;
+  inviteFailures?: number;
+  /** a passkey link keeps its own code, however many there are */
+  passkeyCodes: { id: string; code: string }[];
+  /** registrations that were started but not finished; no API lists them */
+  startedPasskeys: string[];
   state: number;
   /** what Zitadel records about the user, oldest first; the sequence is the position, starting at 1 */
   events: { type: string; editor: string }[];
@@ -78,6 +86,8 @@ export class FakeZitadel {
       otpEmail: false,
       idpLinks: [],
       metadata: {},
+      passkeyCodes: [],
+      startedPasskeys: [],
       state: 1,
       events: [
         { type: "user.human.added", editor: LOGIN },
@@ -189,18 +199,36 @@ export class FakeZitadel {
     };
   }
 
-  private newCode(u: FakeUser): string {
-    u.code = `CODE${++this.seq}`;
-    return u.code;
+  private newCode(u: FakeUser, kind: "code" | "resetCode" | "inviteCode" = "code"): string {
+    return (u[kind] = `CODE${++this.seq}`);
+  }
+
+  /** the codes a holder can ask for with the token of their own session, answered to them instead of mailed */
+  ownCodes(u: FakeUser) {
+    const link = { id: `link${++this.seq}`, code: `CODE${this.seq}` };
+    u.passkeyCodes.push(link);
+    const initialised = !!u.password || u.passkeys.length > 0 || u.idpLinks.length > 0;
+    u.inviteFailures = 0;
+    if (!initialised) u.events.push({ type: "user.human.invite.code.added", editor: u.id });
+    return {
+      reset: this.newCode(u, "resetCode"),
+      invite: initialised ? undefined : this.newCode(u, "inviteCode"),
+      passkeyLink: link,
+    };
+  }
+
+  private verified(u: FakeUser) {
+    u.code = undefined;
+    u.inviteCode = undefined;
+    u.verified = true;
+    u.events.push({ type: "user.human.email.verified", editor: LOGIN });
+    return {};
   }
 
   private redeem(id: string, code: string) {
     const u = this.user(id);
     if (!u.code || u.code !== code) throw new ConnectError("invalid code", Code.InvalidArgument);
-    u.code = undefined;
-    u.verified = true;
-    u.events.push({ type: "user.human.email.verified", editor: LOGIN });
-    return {};
+    return this.verified(u);
   }
 
   private api: Record<string, (req: any) => any> = {
@@ -235,8 +263,10 @@ export class FakeZitadel {
         result: found.slice(0, query?.limit || 100).map((u) => this.userPb(u)),
       };
     },
-    passwordReset: ({ userId }) => {
-      this.mails.push({ userId, code: this.newCode(this.user(userId)) });
+    passwordReset: ({ userId, medium }) => {
+      const code = this.newCode(this.user(userId), "resetCode");
+      if (medium?.case === "returnCode") return { verificationCode: code };
+      this.mails.push({ userId, code });
       return {};
     },
     addHumanUser: (req) => ({
@@ -276,17 +306,34 @@ export class FakeZitadel {
       return {};
     },
     createInviteCode: ({ userId }) => {
-      this.mails.push({ userId, code: this.newCode(this.user(userId)) });
+      const u = this.user(userId);
+      if (u.password || u.passkeys.length || u.idpLinks.length) {
+        throw new ConnectError("User is already initialized (COMMAND-EF34g)", Code.FailedPrecondition);
+      }
+      u.inviteFailures = 0;
+      u.events.push({ type: "user.human.invite.code.added", editor: LOGIN });
+      this.mails.push({ userId, code: this.newCode(u, "inviteCode") });
       return {};
     },
     verifyEmail: ({ userId, verificationCode }) => this.redeem(userId, verificationCode),
-    verifyInviteCode: ({ userId, verificationCode }) => this.redeem(userId, verificationCode),
-    setPassword: ({ userId, newPassword }) => {
+    // the third wrong attempt voids the code
+    verifyInviteCode: ({ userId, verificationCode }) => {
       const u = this.user(userId);
+      if (u.inviteCode && u.inviteCode === verificationCode) return this.verified(u);
+      u.inviteFailures = (u.inviteFailures ?? 0) + 1;
+      if (u.inviteFailures >= 3) u.inviteCode = undefined;
+      throw new ConnectError("Code is invalid (COMMAND-Wgn4q)", Code.InvalidArgument);
+    },
+    setPassword: ({ userId, newPassword, verification }) => {
+      const u = this.user(userId);
+      if (verification?.case === "verificationCode" && (!u.resetCode || u.resetCode !== verification.value)) {
+        throw new ConnectError("Code is invalid (CODE-woT0xc)", Code.InvalidArgument);
+      }
+      u.resetCode = undefined;
       u.password = newPassword.password;
       u.passwordChanged = now();
       u.passwordChangeRequired = !!newPassword.changeRequired;
-      return {};
+      return { details: { changeDate: ts(u.passwordChanged) } };
     },
     addOTPEmail: ({ userId }) => {
       this.user(userId).otpEmail = true;
@@ -310,6 +357,25 @@ export class FakeZitadel {
       return {};
     },
     listPasskeys: ({ userId }) => ({ result: this.user(userId).passkeys.map((id) => ({ id })) }),
+    registerPasskey: ({ userId, code }) => {
+      const u = this.user(userId);
+      if (code) {
+        const at = u.passkeyCodes.findIndex((c) => c.id === code.id && c.code === code.code);
+        if (at < 0) throw new ConnectError("Code is invalid", Code.InvalidArgument);
+        u.passkeyCodes.splice(at, 1);
+      }
+      const passkeyId = `pk${++this.seq}`;
+      u.startedPasskeys.push(passkeyId);
+      return { passkeyId };
+    },
+    // Zitadel finishes a started registration, whoever asks
+    verifyPasskeyRegistration: ({ userId, passkeyId }) => {
+      const u = this.user(userId);
+      if (!u.startedPasskeys.includes(passkeyId)) throw notFound();
+      u.startedPasskeys = u.startedPasskeys.filter((id) => id !== passkeyId);
+      u.passkeys.push(passkeyId);
+      return {};
+    },
     removePasskey: ({ userId, passkeyId }) => {
       const u = this.user(userId);
       if (!u.passkeys.includes(passkeyId)) throw notFound();
@@ -363,6 +429,18 @@ export class FakeZitadel {
         value: new TextEncoder().encode(value),
       })),
     }),
+    updateUser: ({ userId, userType }) => {
+      const u = this.user(userId);
+      const { email, phone } = userType?.value ?? {};
+      if (email?.email) {
+        u.email = email.email;
+        u.verified = email.verification?.case === "isVerified" && email.verification.value;
+        u.events.push({ type: "user.human.email.changed", editor: LOGIN });
+        if (u.verified) u.events.push({ type: "user.human.email.verified", editor: LOGIN });
+      }
+      if (phone?.phone) u.phone = { phone: phone.phone, isVerified: phone.verification?.case === "isVerified" };
+      return {};
+    },
     // identity provider
     retrieveIdentityProviderIntent: ({ idpIntentId }) => {
       const intent = this.intents.get(idpIntentId);
@@ -371,12 +449,20 @@ export class FakeZitadel {
     },
     getIDPByID: () => ({ idp: this.idp }),
     // sessions
-    listSessions: ({ queries }) => {
-      const userId = queries.find((q: any) => q.query.case === "userIdQuery")?.query.value.id;
+    // newest first, at most 100 unless the request asks for more (the server refuses more than 1000)
+    listSessions: ({ queries, query }) => {
+      const asked = (name: string) => queries.find((q: any) => q.query.case === name)?.query.value;
+      const userId = asked("userIdQuery")?.id;
+      const ids: string[] | undefined = asked("idsQuery")?.ids;
+      const limit = query?.limit || 100;
+      if (limit > 1000) throw new ConnectError("limit too high", Code.InvalidArgument);
+      const all = Array.from(this.sessions.values())
+        .filter((s) => s.userId === userId && (!ids || ids.includes(s.id)))
+        .reverse();
+      const offset = Number(query?.offset ?? 0);
       return {
-        sessions: Array.from(this.sessions.values())
-          .filter((s) => s.userId === userId)
-          .map((s) => this.sessionPb(s)),
+        details: { totalResult: BigInt(all.length) },
+        sessions: all.slice(offset, offset + limit).map((s) => this.sessionPb(s)),
       };
     },
     getSession: ({ sessionId, sessionToken }) => {

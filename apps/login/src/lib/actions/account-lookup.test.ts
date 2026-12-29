@@ -7,8 +7,8 @@ import { resetPassword } from "@/lib/actions/password";
 import { registerUser } from "@/lib/actions/register";
 import { updateOrCreateSession } from "@/lib/actions/session";
 import { resetLimiters } from "@/lib/azdigi/rate-limit";
-import { resetWorld, world } from "@/lib/azdigi/testing/browser";
-import { CUSTOMERS, GOOGLE, STAFF } from "@/lib/azdigi/testing/fake-zitadel";
+import { otherBrowser, resetWorld, world } from "@/lib/azdigi/testing/browser";
+import { CUSTOMERS, GOOGLE, OPERATOR, STAFF } from "@/lib/azdigi/testing/fake-zitadel";
 import { getOrSetBindingId } from "@/lib/server/fingerprint";
 import { createIdpFlowProof } from "@/lib/server/idp-flow-proof";
 import { searchUsers } from "@/lib/server/zitadel";
@@ -85,11 +85,11 @@ describe("typing an address", () => {
     expect(await search(ADDRESS)).toEqual([mine.id]);
   });
 
-  test("the login name and the address belong together: found, verified or not, whoever else uses the address", async () => {
+  test("the login name and the address belong together: found alone, and among others once it is verified", async () => {
     const mine = add({ email: ADDRESS });
     expect(await search(ADDRESS)).toEqual([mine.id]);
     add({ username: "stranger@gmail.com", email: ADDRESS });
-    expect(await search(ADDRESS)).toEqual([mine.id]);
+    expect(await search(ADDRESS)).toBe("errors.multipleUsersFound");
     mine.verified = true;
     expect(await search(ADDRESS)).toEqual([mine.id]);
   });
@@ -122,6 +122,72 @@ describe("typing an address", () => {
     expect(await search(ADDRESS, CUSTOMERS, { disableLoginWithEmail: true, disableLoginWithPhone: true })).toEqual([
       user.id,
     ]);
+  });
+});
+
+// An operator gives a customer in use a new address, which is unverified until the customer enters its code. Anybody can
+// register with that address meanwhile, or move an account onto it.
+describe("an address nobody has verified yet", () => {
+  const MOVED = "moved@gmail.com";
+  /** in use, verified before, moved to the new address by an operator */
+  const customer = () => {
+    const user = add({ username: "before@gmail.com", email: "before@gmail.com", verified: true, otpEmail: true });
+    world.zitadel.changeEmail(user, MOVED, OPERATOR);
+    return user;
+  };
+  /** moved their own verified account onto the address, and may have taken it as the login name, too */
+  const mover = (username = "stranger@gmail.com") => {
+    const user = add({ username, email: "stranger@gmail.com", verified: true });
+    world.zitadel.changeEmail(user, MOVED, user.id);
+    return user;
+  };
+  const register = async () => {
+    await registerUser({ email: MOVED, firstName: "A", lastName: "Stranger", organization: "", method: "otp" });
+    otherBrowser();
+    return Array.from(world.zitadel.users.values()).at(-1)!;
+  };
+
+  test("a stranger registers with it: the customer's account is found, by code and by reset mail", async () => {
+    const mine = customer();
+    const other = await register();
+    expect(other).toMatchObject({ username: MOVED, verified: false });
+    expect(await search(MOVED)).toEqual([mine.id]);
+    world.zitadel.mails.length = 0;
+    const res = (await sendLoginname({ loginName: MOVED, organization: CUSTOMERS })) as { redirect: string };
+    expect(new URLSearchParams(res.redirect.split("?")[1]).get("loginName")).toBe(mine.username);
+    await resetPassword({ loginName: MOVED, organization: CUSTOMERS });
+    expect(mine.resetCode).toBeTruthy();
+    expect(other.resetCode).toBeUndefined();
+  });
+
+  test("a stranger takes it as address and login name: the customer's account is found", async () => {
+    const mine = customer();
+    mover(MOVED);
+    mover();
+    expect(await search(MOVED)).toEqual([mine.id]);
+  });
+
+  test("two customers were given the same address, or nobody was: nobody is preferred", async () => {
+    customer();
+    add({ username: "second@gmail.com", email: "second@gmail.com", verified: true });
+    world.zitadel.changeEmail(Array.from(world.zitadel.users.values()).at(-1)!, MOVED, OPERATOR);
+    expect(await search(MOVED)).toBe("errors.multipleUsersFound");
+    resetWorld();
+    add({ email: MOVED });
+    mover();
+    expect(await search(MOVED)).toBe("errors.multipleUsersFound");
+  });
+
+  test("the history cannot be read, or too many accounts have the address: nobody is preferred", async () => {
+    customer();
+    mover();
+    world.zitadel.fail.history = 1000;
+    expect(await search(MOVED)).toBe("errors.multipleUsersFound");
+    world.zitadel.fail = {};
+    for (let i = 0; i < 30; i++) add({ username: `copy${i}@gmail.com`, email: MOVED });
+    world.zitadel.calls.length = 0;
+    expect(await search(MOVED)).toBe("errors.multipleUsersFound");
+    expect(world.zitadel.calls.filter((c) => c === "history")).toEqual([]);
   });
 });
 
@@ -200,6 +266,22 @@ describe("a stranger's unverified copy of the address", () => {
     expect(await google()).toEqual({ redirect: "/signedin" });
     expect(mine.idpLinks.map((l) => l.userId)).toEqual(["owner-google"]);
     expect(world.zitadel.users.get("stranger")!.idpLinks).toEqual([]);
+  });
+
+  test("several of them do not keep the owner from a first sign-in with Google", async () => {
+    add({ id: "stranger-2", username: "stranger2@gmail.com", email: ADDRESS });
+    expect(await google()).toEqual({ redirect: "/signedin" });
+    const mine = Array.from(world.zitadel.users.values()).at(-1)!;
+    expect(mine).toMatchObject({ username: ADDRESS, email: ADDRESS, verified: true });
+    expect(mine.idpLinks.map((l) => l.userId)).toEqual(["owner-google"]);
+  });
+
+  test("next to the account an operator moved to the address, Google asks for the code", async () => {
+    const mine = add({ username: "before@gmail.com", email: "before@gmail.com", verified: true, otpEmail: true });
+    world.zitadel.changeEmail(mine, ADDRESS, OPERATOR);
+    expect(((await google()) as { redirect: string }).redirect).toMatch(/^\/verify\?/);
+    expect(mine.idpLinks).toEqual([]);
+    expect(world.zitadel.mails.map((m) => m.userId)).toEqual([mine.id]);
   });
 
   test("the owner can register with the address", async () => {
