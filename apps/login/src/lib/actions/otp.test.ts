@@ -10,6 +10,7 @@ vi.mock("@/lib/server/zitadel", () => ({
     user: { type: { case: "human", value: { email: { email: "user@example.com", isVerified: true } } } },
   })),
   getUserMetadata: vi.fn(),
+  listUserMetadataKeys: vi.fn(async () => []),
   addOTPEmail: vi.fn(),
   addOTPSMS: vi.fn(),
 }));

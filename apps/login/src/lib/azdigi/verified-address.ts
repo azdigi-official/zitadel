@@ -1,17 +1,24 @@
 import "server-only";
 
-import { getUserByID, getUserMetadata, ServiceConfig } from "@/lib/server/zitadel";
+import { getUserByID, listUserMetadataKeys, ServiceConfig } from "@/lib/server/zitadel";
 
 /**
  * User metadata that marks an account whose address has been (or is about to be) verified while ways to sign in from
  * before that moment may still exist (lib/azdigi/first-verification.ts). Only the login's own service user can write
  * it: Zitadel lets nobody change their own metadata, so an attacker's session cannot remove the mark.
+ *
+ * Every attempt writes a mark of its own, this key and a random ending. A wrong code can then take back its own mark
+ * without touching the one of a removal that runs at the same time or was interrupted.
  */
 export const CREDENTIAL_CLEANUP_KEY = "azdigi.credential_cleanup";
 
+/** The marks on the account. Throws when they cannot be read. */
+export const credentialCleanupMarks = (serviceConfig: ServiceConfig, userId: string): Promise<string[]> =>
+  listUserMetadataKeys({ serviceConfig, userId, prefix: CREDENTIAL_CLEANUP_KEY });
+
 /** Are ways to sign in from before the verification still to be removed? Throws when it cannot be read. */
 export async function credentialCleanupPending(serviceConfig: ServiceConfig, userId: string): Promise<boolean> {
-  return (await getUserMetadata({ serviceConfig, userId, key: CREDENTIAL_CLEANUP_KEY })) !== undefined;
+  return (await credentialCleanupMarks(serviceConfig, userId)).length > 0;
 }
 
 /**

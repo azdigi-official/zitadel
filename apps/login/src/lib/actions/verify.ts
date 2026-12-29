@@ -15,8 +15,9 @@ import {
 } from "@/lib/server/zitadel";
 
 import { completeFlowOrGetUrl } from "@/lib/actions/flow";
-import { AddressHistoryError } from "@/lib/azdigi/address-history";
+import { AddressHistoryError, inviteProvesAddress } from "@/lib/azdigi/address-history";
 import { clientIpFromHeaders } from "@/lib/azdigi/client-ip";
+import { refuseCodeAttempt } from "@/lib/azdigi/code-attempts";
 import { enrolmentAuthorizationError } from "@/lib/azdigi/enrolment-guard";
 import { AddressVerification, CredentialCleanupError, verifyAddress } from "@/lib/azdigi/first-verification";
 import { finishIdpCodeStep } from "@/lib/azdigi/idp-code-step";
@@ -88,13 +89,21 @@ type VerifyUserByEmailCommand = {
 };
 
 export async function sendVerification(command: VerifyUserByEmailCommand) {
-  const t = await getTranslations("verify");
   const _headers = await headers();
+  // AZDIGI: before anything is asked of Zitadel or written to the account
+  const refused = await refuseCodeAttempt("address", _headers, command.userId);
+  if (refused) {
+    return refused;
+  }
+  const t = await getTranslations("verify");
   const { serviceConfig } = getServiceConfig(_headers);
 
   // AZDIGI: the first verification also removes what was set up on the account before (lib/azdigi/first-verification.ts)
   let verification: AddressVerification;
   try {
+    if (command.isInvite && !(await inviteProvesAddress(serviceConfig, command.userId))) {
+      throw new Error("the invite code was not sent to the address of the account");
+    }
     verification = await verifyAddress({
       serviceConfig,
       userId: command.userId,
@@ -238,7 +247,9 @@ export async function sendVerification(command: VerifyUserByEmailCommand) {
 
     // remember the successful verification for this browser (signed with a server-only secret),
     // checks are done for users with invalid sessions and invalid userAgentId
-    await setUserVerificationCheckCookie(user.userId);
+    // AZDIGI: for the address the account has now
+    const address = user.type?.case === "human" ? user.type.value.email?.email : undefined;
+    await setUserVerificationCheckCookie(user.userId, address ?? "");
 
     if (setupPath) {
       params.set("userId", user.userId);

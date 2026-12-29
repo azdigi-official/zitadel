@@ -24,6 +24,7 @@ vi.mock("@/lib/server/zitadel", () => ({
   getLoginSettings: vi.fn(),
   getUserByID: vi.fn(),
   getUserMetadata: vi.fn(),
+  listUserMetadataKeys: vi.fn(async () => []),
   getSession: vi.fn(),
   // users here have no TOTP / security key / passkey unless a test says otherwise
   listAuthenticationMethodTypes: vi.fn(async () => ({ authMethodTypes: [] })),

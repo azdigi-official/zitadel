@@ -74,6 +74,9 @@ type Limiters = {
   otpSendPerIp: SlidingWindowLimiter;
   otpVerifyPerUser: SlidingWindowLimiter;
   verifyPageSend: SlidingWindowLimiter;
+  resetMail: SlidingWindowLimiter;
+  codePerIpAndAccount: SlidingWindowLimiter;
+  codePerIp: SlidingWindowLimiter;
 };
 
 const store = globalThis as typeof globalThis & { __azdigiLimiters?: Limiters };
@@ -91,6 +94,11 @@ export const limiters: Limiters = (store.__azdigiLimiters ??= {
   // with maxOtpAttempts=5) and never unlocks by itself, so the soft limit must sit below that
   otpVerifyPerUser: new SlidingWindowLimiter(limitFromEnv("AZDIGI_OTP_VERIFY_PER_USER", 2), TEN_MINUTES),
   verifyPageSend: new SlidingWindowLimiter(1, ONE_MINUTE),
+  // a new reset code voids the one before, like verification codes
+  resetMail: new SlidingWindowLimiter(1, ONE_MINUTE),
+  // attempts with a code, right ones included (claimCodeAttempt)
+  codePerIpAndAccount: new SlidingWindowLimiter(10, TEN_MINUTES),
+  codePerIp: new SlidingWindowLimiter(100, TEN_MINUTES),
 });
 
 /**
@@ -102,9 +110,51 @@ export function claimVerifyPageSend(userId: string, kind: "invite" | "email", no
   return limiters.verifyPageSend.hit(`${kind}:${userId}`, now).allowed;
 }
 
+/** What a browser can hand in: the mailed code (or invite) for an address, a password reset code, the code of a staff
+ * passkey link, the code a device shows. Each is counted apart. */
+export type CodeKind = "address" | "password" | "passkey" | "device";
+
+/**
+ * May this client try a code? Zitadel does not count wrong ones (only invites, three), and most add to the account's
+ * history, which the login has to read (address-history.ts).
+ *
+ * Ten per account in ten minutes leaves room for several codes, typing errors and new passwords the policy refuses; a
+ * hundred in all for the people behind one office or carrier address. There is no budget for the account alone: anybody
+ * could use it up and keep the owner out. Without a client address nothing is counted, for the same reason.
+ */
+export function claimCodeAttempt(
+  kind: CodeKind,
+  ip: string | undefined,
+  account: string | undefined,
+  now = Date.now(),
+): LimitResult {
+  if (!ip) return { allowed: true, remaining: 0, retryAfterMs: 0 };
+  // an account that is used up does not cost the others behind the address anything
+  const perAccount = account ? limiters.codePerIpAndAccount.hit(`${kind}|${ip}|${account}`, now) : undefined;
+  return perAccount && !perAccount.allowed ? perAccount : limiters.codePerIp.hit(`${kind}|${ip}`, now);
+}
+
+/**
+ * May a password reset mail be asked for? By the name as it was typed, before anybody looks it up: the answer cannot say
+ * whether the name belongs to an account. The organisation is no part of the key: the browser sends it, and another value
+ * would be another turn. claimResetMailTo keeps the same pace for the account behind several names.
+ */
+export function claimResetMail(ip: string | undefined, typedName: string, now = Date.now()): LimitResult {
+  const perIp = ip ? limiters.otpSendPerIp.hit(`ip:${ip}`, now) : undefined;
+  if (perIp && !perIp.allowed) return perIp;
+  return limiters.resetMail.hit(`name:${typedName.trim().toLowerCase()}`, now);
+}
+
+export function claimResetMailTo(userId: string, now = Date.now()): boolean {
+  return limiters.resetMail.hit(`user:${userId}`, now).allowed;
+}
+
 export function resetLimiters() {
   limiters.otpSendPerLogin.reset();
   limiters.otpSendPerIp.reset();
   limiters.otpVerifyPerUser.reset();
   limiters.verifyPageSend.reset();
+  limiters.resetMail.reset();
+  limiters.codePerIpAndAccount.reset();
+  limiters.codePerIp.reset();
 }

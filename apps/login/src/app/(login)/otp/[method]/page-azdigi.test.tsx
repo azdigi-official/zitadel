@@ -39,6 +39,7 @@ vi.mock("@/lib/server/zitadel", () => ({
   getLoginSettings: async () => ({}),
   getSession: vi.fn(),
   getUserMetadata: vi.fn(),
+  listUserMetadataKeys: vi.fn(async () => []),
 }));
 
 beforeEach(() => {

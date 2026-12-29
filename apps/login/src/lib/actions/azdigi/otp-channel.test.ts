@@ -14,6 +14,7 @@ vi.mock("@/lib/server/zitadel", () => ({
   addOTPSMS: vi.fn(),
   getUserByID: vi.fn(),
   getUserMetadata: vi.fn(),
+  listUserMetadataKeys: vi.fn(async () => []),
   listAuthenticationMethodTypes: vi.fn(),
   setUserMetadata: vi.fn(),
 }));

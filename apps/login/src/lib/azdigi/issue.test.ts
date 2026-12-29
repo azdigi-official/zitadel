@@ -24,6 +24,7 @@ vi.mock("@/lib/server/zitadel", () => ({
   getOrgsByDomain: vi.fn(),
   getUserByID: vi.fn(),
   getUserMetadata: vi.fn(),
+  listUserMetadataKeys: vi.fn(async () => []),
 }));
 vi.mock("./org-lookup", () => ({ isOtpFirstOrg: vi.fn() }));
 
@@ -233,10 +234,10 @@ describe("EMAIL_VERIFICATION on every token path", () => {
 
   test("a verified address does not count while old ways to sign in are still being removed, or when that is unknown", async () => {
     vi.mocked(zitadel.getUserByID).mockResolvedValue(human(true) as any);
-    vi.mocked(zitadel.getUserMetadata).mockResolvedValueOnce("pending");
+    vi.mocked(zitadel.listUserMetadataKeys).mockResolvedValueOnce(["azdigi.credential_cleanup.1"]);
     const refused = await guardedCreateCallback({ serviceConfig: cfg, authRequestId: "a", session: ref }).catch((e) => e);
     expect(refused.verdict).toMatchObject({ next: "verifyEmail" });
-    vi.mocked(zitadel.getUserMetadata).mockRejectedValueOnce(new Error("unavailable"));
+    vi.mocked(zitadel.listUserMetadataKeys).mockRejectedValueOnce(new Error("unavailable"));
     await expect(guardedCreateCallback({ serviceConfig: cfg, authRequestId: "a", session: ref })).rejects.toBeInstanceOf(
       PolicyRejectedError,
     );

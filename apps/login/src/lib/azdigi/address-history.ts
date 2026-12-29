@@ -10,6 +10,7 @@ import { applyCustomHeaders } from "@/lib/server/custom-headers";
 import { createLogger } from "@/lib/server/logger";
 import { resolveAuthToken } from "@/lib/server/security-settings";
 import { getUserByID, getUserMetadata, ServiceConfig, setUserMetadata } from "@/lib/server/zitadel";
+import { isSelfRegistrationOrg } from "./self-registration";
 
 const logger = createLogger("azdigi-address-history");
 
@@ -32,6 +33,7 @@ type Entry = { sequence: number; type: string; editorId: string };
 
 const VERIFIED = ["user.human.email.verified", "user.email.verified"];
 const CHANGED = ["user.human.email.changed", "user.email.changed"];
+const INVITED = ["user.human.invite.code.added"];
 
 /** One page of the user's history. Login V2's own APIs have no such call, and the v1 API is only served as REST. */
 async function page(
@@ -108,6 +110,38 @@ async function sinceLastVerification(
   } catch (error) {
     throw error instanceof AddressHistoryError ? error : new AddressHistoryError(String(error));
   }
+}
+
+/**
+ * Has the holder ever done something on the account with the token of their own session, such as asking for a code or
+ * changing the address? What happens through the login or an operator is recorded under other names. A history too
+ * long to see at once counts as yes.
+ */
+export async function holderHasActed(serviceConfig: ServiceConfig, userId: string): Promise<boolean> {
+  const user = await readUser(serviceConfig, userId);
+  const newest = await page(serviceConfig, user, { asc: false });
+  return newest.length >= PAGE_SIZE || newest.some((entry) => entry.editorId === userId);
+}
+
+/**
+ * May an invite code verify the address of the account? Zitadel verifies the current address with it, wherever the code
+ * went: holders can ask for one and have it answered to themselves, and one that was mailed stays valid when the address
+ * changes. Only the newest code works, so it has to have been sent by somebody else, after the last change.
+ *
+ * Accounts that nobody can register are created and invited by an administrator; nothing is asked about them.
+ * Throws AddressHistoryError when the history cannot answer.
+ */
+export async function inviteProvesAddress(serviceConfig: ServiceConfig, userId: string): Promise<boolean> {
+  const user = await readUser(serviceConfig, userId);
+  const open = await isSelfRegistrationOrg(serviceConfig, user.organization).catch((error: unknown) => {
+    throw new AddressHistoryError(String(error));
+  });
+  if (!open) return true;
+  const newest = await page(serviceConfig, user, { asc: false }).catch((error: unknown) => {
+    throw error instanceof AddressHistoryError ? error : new AddressHistoryError(String(error));
+  });
+  const relevant = newest.find((entry) => INVITED.includes(entry.type) || CHANGED.includes(entry.type));
+  return !!relevant && INVITED.includes(relevant.type) && !!relevant.editorId && relevant.editorId !== userId;
 }
 
 /** ASCII only: full lower-casing also maps some foreign letters onto plain ones, which are other mailboxes. */

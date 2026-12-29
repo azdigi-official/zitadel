@@ -302,6 +302,8 @@ describe("an invite code", () => {
 });
 
 describe("around the removal", () => {
+  const config = { baseUrl: "http://api" };
+
   test("a way in that shows up only after a look that found nothing is removed as well", async () => {
     const user = account({ password: THEIRS });
     move(user);
@@ -318,6 +320,84 @@ describe("around the removal", () => {
     expect(usable(user)).toEqual(NOTHING);
   });
 
+  const listed = (method: string, run: () => void) => {
+    world.zitadel.onCall = (called) => {
+      if (called === method) run();
+    };
+  };
+
+  test("sessions that only name the account are ended, but new ones do not keep the removal from finishing", async () => {
+    const user = account({ password: THEIRS, passkeys: ["theirs"] });
+    move(user);
+    // somebody keeps typing the login name on the first page: each look at the sessions finds another one
+    const opened: string[] = [];
+    listed("listSessions", () => opened.push(world.zitadel.addSession(user.id).id));
+    expect(await sendCode(user)).not.toHaveProperty("error");
+    world.zitadel.onCall = undefined;
+    expect(await credentialCleanupPending(config, user.id)).toBe(false);
+    expect(usable(user)).toEqual(NOTHING);
+    expect(opened.length).toBeGreaterThan(3);
+  });
+
+  test("so does a burst of more than one page of them", async () => {
+    const user = account({ password: THEIRS });
+    move(user);
+    let looks = 0;
+    listed("listSessions", () => {
+      if (++looks === 4) emptySessions(user, 1100);
+    });
+    expect(await sendCode(user)).not.toHaveProperty("error");
+    expect(looks).toBeGreaterThan(4);
+    expect(usable(user)).toEqual(NOTHING);
+  });
+
+  test("a signed-in session that shows up late starts it again: what it asked for is void as well", async () => {
+    const user = account({ password: THEIRS });
+    move(user);
+    let code: string | undefined;
+    listed("listSessions", () => {
+      if (code || !world.zitadel.calls.includes("passwordReset")) return;
+      world.zitadel.addSession(user.id, { password: Date.now() });
+      code = world.zitadel.ownCodes(user).reset;
+    });
+    expect(await sendCode(user)).not.toHaveProperty("error");
+    expect(code).toBeDefined();
+    expect(user.resetCode).not.toBe(code);
+    expect(usable(user)).toEqual(NOTHING);
+  });
+
+  test("a session that signs in between being listed and being ended leaves nothing behind", async () => {
+    const user = account({ password: THEIRS });
+    move(user);
+    world.zitadel.addSession(user.id);
+    let code: string | undefined;
+    listed("deleteSession", () => {
+      if (code) return;
+      code = world.zitadel.ownCodes(user).reset;
+      user.passkeys.push("added-by-it");
+    });
+    expect(await sendCode(user)).not.toHaveProperty("error");
+    expect(code).toBeDefined();
+    expect(user.resetCode).not.toBe(code);
+    expect(usable(user)).toEqual(NOTHING);
+  });
+
+  test("a password set with an old code just before it was voided is replaced, also when it shows up a look later", async () => {
+    const user = account({ password: THEIRS });
+    move(user);
+    let looks = 0;
+    listed("getUserByID", () => {
+      // the first look after the code was voided reads the account twice and still sees the state before
+      if (world.zitadel.calls.includes("passwordReset") && ++looks === 3) {
+        user.password = THEIRS;
+        user.passwordChanged = Date.now();
+      }
+    });
+    await sendCode(user);
+    expect(looks).toBeGreaterThan(2);
+    expect(usable(user).password).toBe(false);
+  });
+
   test.each([
     [5, true],
     [60, false],
@@ -329,8 +409,6 @@ describe("around the removal", () => {
     expect(user.password === MINE).toBe(kept);
     expect(world.zitadel.sessions.has(world.sessions[0])).toBe(kept);
   });
-
-  const config = { baseUrl: "http://api" };
 
   test("a wrong code leaves no trace on the account", async () => {
     const user = account({ password: THEIRS });

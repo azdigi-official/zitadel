@@ -2,8 +2,10 @@
 
 import { completeFlowOrGetUrl } from "@/lib/actions/flow";
 import { updateOrCreateSession } from "@/lib/actions/session";
+import { refuseCodeAttempt } from "@/lib/azdigi/code-attempts";
 import { ENROLMENT_REFUSED, enrolmentAuthorizationError } from "@/lib/azdigi/enrolment-guard";
 import { rememberCodeStartedRegistration, wasStartedWithCode } from "@/lib/azdigi/passkey-registration-proof";
+import { isSelfRegistrationOrg } from "@/lib/azdigi/self-registration";
 import { hasVerifiedAddress } from "@/lib/azdigi/verified-address";
 import { getSessionCookieById } from "@/lib/server/cookies";
 import { getPublicHost } from "@/lib/server/host";
@@ -17,11 +19,13 @@ import {
   getSession,
   getUserByID,
   registerPasskey,
+  ServiceConfig,
   verifyPasskeyRegistration as zitadelVerifyPasskeyRegistration,
 } from "@/lib/server/zitadel";
 import { create } from "@zitadel/client";
 import { Session } from "@zitadel/proto/zitadel/session/v2/session_pb";
 import { Checks, ChecksSchema, GetSessionResponse } from "@zitadel/proto/zitadel/session/v2/session_service_pb";
+import { User } from "@zitadel/proto/zitadel/user/v2/user_pb";
 import {
   RegisterPasskeyResponse,
   VerifyPasskeyRegistrationRequestSchema,
@@ -47,6 +51,14 @@ type RegisterPasskeyCommand = {
   codeId?: string;
 };
 
+/**
+ * AZDIGI: a registration link sets up a passkey without a session. Holders can ask Zitadel for one themselves, and nobody
+ * can void it: it would still work after the account went to another address and its owner. So links are off wherever
+ * people can register; customers sign in with a mailed code and add the passkey from their account page.
+ */
+const linksAreOff = (serviceConfig: ServiceConfig, user: User) =>
+  isSelfRegistrationOrg(serviceConfig, user.details?.resourceOwner);
+
 export async function registerPasskeyLink(
   command: RegisterPasskeyCommand,
 ): Promise<RegisterPasskeyResponse | { error: string }> {
@@ -55,6 +67,13 @@ export async function registerPasskeyLink(
   }
 
   const _headers = await headers();
+  // AZDIGI: the code of a link (staff only, see above); Zitadel records wrong ones on the account but does not count them
+  const refused = command.code
+    ? await refuseCodeAttempt("passkey", _headers, command.userId ?? command.sessionId)
+    : undefined;
+  if (refused) {
+    return refused;
+  }
   const { serviceConfig } = getServiceConfig(_headers);
   const host = getPublicHost(_headers);
 
@@ -118,6 +137,10 @@ export async function registerPasskeyLink(
 
     if (!userResponse || !userResponse.user) {
       return { error: "User not found" };
+    }
+
+    if (await linksAreOff(serviceConfig, userResponse.user)) {
+      return { error: ENROLMENT_REFUSED };
     }
 
     // AZDIGI: a registration link does not stand in for a verified address (lib/azdigi/verified-address.ts)
@@ -241,6 +264,11 @@ export async function verifyPasskeyRegistration(command: VerifyPasskeyCommand) {
 
     if (!userResponse || !userResponse.user) {
       throw new Error("User not found");
+    }
+
+    // also what was started before the account got another address
+    if (await linksAreOff(serviceConfig, userResponse.user)) {
+      return { error: ENROLMENT_REFUSED };
     }
 
     loginName = userResponse.user.preferredLoginName;

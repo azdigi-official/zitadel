@@ -33,6 +33,7 @@ vi.mock("@/lib/server/zitadel", () => ({
   getSession: vi.fn(),
   getUserByID: vi.fn(),
   getUserMetadata: vi.fn(),
+  listUserMetadataKeys: vi.fn(async () => []),
   listUsers: vi.fn(),
   createPasskeyRegistrationLink: vi.fn(),
   registerPasskey: vi.fn(),

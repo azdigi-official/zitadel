@@ -1,14 +1,16 @@
 import "server-only";
 
 import { credentialCleanupPending } from "@/lib/azdigi/verified-address";
+import { getServiceConfig } from "@/lib/server/service-url";
 import { hasValidUserVerificationCheckCookie } from "@/lib/server/verification-check";
 import { trySendVerification } from "@/lib/server/verification-email";
-import type { ServiceConfig } from "@/lib/server/zitadel";
+import { getUserByID, type ServiceConfig } from "@/lib/server/zitadel";
 import { timestampDate } from "@zitadel/client";
 import { Session } from "@zitadel/proto/zitadel/session/v2/session_pb";
 import { PasswordExpirySettings } from "@zitadel/proto/zitadel/settings/v2/password_settings_pb";
 import { HumanUser } from "@zitadel/proto/zitadel/user/v2/user_pb";
 import moment from "moment";
+import { headers } from "next/headers";
 
 export function checkPasswordChangeRequired(
   expirySettings: PasswordExpirySettings | undefined,
@@ -126,7 +128,13 @@ export { checkMFAFactors, shouldEnforceMFA } from "@/lib/server/mfa-helper";
 export async function checkUserVerification(userId: string): Promise<boolean> {
   // check if a verification was done earlier in this browser. The cookie value is an HMAC keyed with a
   // server-only secret (see verification-check.ts), so it can't be computed by the client.
-  const valid = await hasValidUserVerificationCheckCookie(userId);
+  // AZDIGI: for the address the account has now, which may have changed since; an unreadable user counts as not verified
+  const { serviceConfig } = getServiceConfig(await headers());
+  const user = await getUserByID({ serviceConfig, userId })
+    .then((response) => response?.user)
+    .catch(() => undefined);
+  const address = user?.type?.case === "human" ? user.type.value.email?.email : undefined;
+  const valid = await hasValidUserVerificationCheckCookie(userId, address);
 
   if (!valid) {
     console.warn("User verification check failed.");

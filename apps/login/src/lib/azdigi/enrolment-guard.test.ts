@@ -13,7 +13,12 @@ vi.mock("@/lib/server/session", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/server/session")>()),
   checkSessionPolicy: vi.fn(),
 }));
-vi.mock("@/lib/server/zitadel", () => ({ getLoginSettings: vi.fn(), getUserByID: vi.fn(), getUserMetadata: vi.fn() }));
+vi.mock("@/lib/server/zitadel", () => ({
+  getLoginSettings: vi.fn(),
+  getUserByID: vi.fn(),
+  getUserMetadata: vi.fn(),
+  listUserMetadataKeys: vi.fn(async () => []),
+}));
 vi.mock("./issue", () => ({ registeredMethodsOf: vi.fn() }));
 vi.mock("@/lib/server/enrollment-guard", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/server/enrollment-guard")>()),
