@@ -336,6 +336,8 @@ type resendVerifyEmailCommand = {
   userId: string;
   isInvite: boolean;
   requestId?: string;
+  /** AZDIGI: what a new customer chose at registration, so that the link in the new mail keeps it */
+  setup?: string;
 };
 
 export async function resendVerification(command: resendVerifyEmailCommand) {
@@ -358,7 +360,13 @@ export async function resendVerification(command: resendVerifyEmailCommand) {
   const hostWithProtocol = await getPublicHostWithProtocol(_headers);
 
   const basePath = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
-  const urlTemplate = buildVerificationUrlTemplate(hostWithProtocol, basePath, command.isInvite, command.requestId);
+  const urlTemplate = buildVerificationUrlTemplate(
+    hostWithProtocol,
+    basePath,
+    command.isInvite,
+    command.requestId,
+    command.setup,
+  );
 
   return command.isInvite
     ? createInviteCode({

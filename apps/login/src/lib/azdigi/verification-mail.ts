@@ -11,6 +11,8 @@ export async function sendVerificationOnce(command: {
   userId: string;
   isInvite: boolean;
   requestId?: string;
+  /** what a new customer chose at registration; the link in the mail carries it */
+  setup?: string;
 }): Promise<boolean> {
   if (!claimVerifyPageSend(command.userId, command.isInvite ? "invite" : "email")) {
     return false;

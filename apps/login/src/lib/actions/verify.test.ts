@@ -358,6 +358,25 @@ describe("trySendVerification", () => {
     });
   });
 
+  test.each(["password", "passkey"])("the link keeps the choice %s made at registration", async (setup) => {
+    await trySendVerification({ userId: "user-1", isInvite: false, requestId: "req-123", setup });
+
+    expect(mockSendEmailCode.mock.calls[0][0].urlTemplate).toBe(
+      `https://example.com/ui/v2/login/verify?code={{.Code}}&userId={{.UserID}}&organization={{.OrgID}}&requestId=req-123&setup=${setup}`,
+    );
+  });
+
+  test.each(["otp", "", "Password", "password&userId=other", "{{.Code}}"])(
+    "nothing but the two known choices gets into the link (%s)",
+    async (setup) => {
+      await trySendVerification({ userId: "user-1", isInvite: false, setup });
+
+      expect(mockSendEmailCode.mock.calls[0][0].urlTemplate).toBe(
+        "https://example.com/ui/v2/login/verify?code={{.Code}}&userId={{.UserID}}&organization={{.OrgID}}",
+      );
+    },
+  );
+
   test("should return false when sendEmailCode fails", async () => {
     mockSendEmailCode.mockRejectedValue(new Error("Network error"));
 
@@ -552,6 +571,14 @@ describe("resendVerification limits (AZDIGI)", () => {
     vi.setSystemTime(new Date("2026-11-19T03:01:01Z"));
     expect(await resendVerification({ userId: "u1", isInvite: true })).not.toHaveProperty("error");
     expect(createInviteCode).toHaveBeenCalledTimes(2);
+  });
+
+  test("a mail asked for again keeps the choice made at registration, and nothing else the browser sends", async () => {
+    const link = () => vi.mocked(zitadelSendEmailCode).mock.lastCall![0].urlTemplate;
+    await resendVerification({ userId: "u3", isInvite: false, setup: "password" });
+    expect(link()).toMatch(/&organization=\{\{\.OrgID\}\}&setup=password$/);
+    await resendVerification({ userId: "u4", isInvite: false, setup: "{{.Code}}" });
+    expect(link()).toMatch(/&organization=\{\{\.OrgID\}\}$/);
   });
 
   test("the minute is shared with the automatic send that led to /verify", async () => {

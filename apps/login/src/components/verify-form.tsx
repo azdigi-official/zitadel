@@ -66,6 +66,7 @@ export function VerifyForm({ userId, loginName, organization, requestId, code, i
       userId,
       isInvite: isInvite,
       requestId: requestId,
+      setup,
     })
       .catch(() => {
         setError(t("errors.couldNotResendEmail"));

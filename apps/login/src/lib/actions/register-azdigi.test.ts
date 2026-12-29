@@ -90,7 +90,13 @@ describe("registerUser (AZDIGI)", () => {
       const checks = vi.mocked(sessionCookie.createSessionAndUpdateCookie).mock.calls[0][0].checks;
       expect(checks.password).toBeUndefined();
       expect(setUserVerificationCheckCookie).not.toHaveBeenCalled();
-      expect(sendVerificationOnce).toHaveBeenCalledWith({ userId: "u1", isInvite: false, requestId: "oidc_1" });
+      // the mail carries the choice too: its link opens a page that knows nothing of this one
+      expect(sendVerificationOnce).toHaveBeenCalledWith({
+        userId: "u1",
+        isInvite: false,
+        requestId: "oidc_1",
+        setup: method,
+      });
       expect((res as { redirect: string }).redirect).toMatch(/^\/verify\?.*userId=u1.*codeSent=true/);
     },
   );

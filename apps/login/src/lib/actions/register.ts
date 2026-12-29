@@ -165,10 +165,11 @@ export async function registerUser(
   // AZDIGI: verify the address first; sendVerification then leads to the chosen set-up, or grants the emailed code as
   // the first factor of a customer who chose none
   params.set("userId", user.id);
-  if (command.method === "password" || command.method === "passkey") {
-    params.set("setup", command.method);
+  const setup = command.method === "password" || command.method === "passkey" ? command.method : undefined;
+  if (setup) {
+    params.set("setup", setup);
   }
-  if (await sendVerificationOnce({ userId: user.id, isInvite: false, requestId: command.requestId })) {
+  if (await sendVerificationOnce({ userId: user.id, isInvite: false, requestId: command.requestId, setup })) {
     params.set("codeSent", "true");
   }
   return { redirect: "/verify?" + params };
