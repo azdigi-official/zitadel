@@ -7,20 +7,39 @@ import { equalsIgnoreCase } from "@/lib/server/auth-utils";
 import { getSessionCookieByLoginName } from "@/lib/server/cookies";
 import { getSession, getUserByID, listUsers, ServiceConfig } from "@/lib/server/zitadel";
 import { User } from "@zitadel/proto/zitadel/user/v2/user_pb";
+import { AddressHistoryError, holderIsProven } from "./address-history";
 import { isSelfRegistrationOrg } from "./self-registration";
 
 const emailOf = (user: User) => (user.type?.case === "human" ? user.type.value.email : undefined);
 
-/** Of several accounts with the same address, the only one that has verified it; otherwise all of them. */
-export function preferVerified(users: User[]): User[] {
+/** Each account costs a look at its history; more copies than this are not told apart. */
+const MAX_COMPARED = 20;
+
+/**
+ * Of several accounts with the same address, the one it belongs to; all of them when that cannot be told.
+ *
+ * It belongs to the only account that has verified it. When none has, to the only account in use that somebody else, an
+ * operator, moved to it (address-history.ts). Who has it as the login name says nothing: anybody can register with an
+ * address that an operator has just given to a customer.
+ */
+export async function preferOwner(serviceConfig: ServiceConfig, users: User[]): Promise<User[]> {
   if (users.length < 2) return users;
   const verified = users.filter((user) => emailOf(user)?.isVerified);
-  return verified.length === 1 ? verified : users;
+  if (verified.length) return verified.length === 1 ? verified : users;
+  if (users.length > MAX_COMPARED) return users;
+  try {
+    const proven = await Promise.all(users.map((user) => holderIsProven(serviceConfig, user.userId)));
+    const owners = users.filter((_user, i) => proven[i]);
+    return owners.length === 1 ? owners : users;
+  } catch (error) {
+    if (error instanceof AddressHistoryError) return users;
+    throw error;
+  }
 }
 
 /**
  * A typed address matched the login name of `match`. Returns the account to continue with, or undefined when the login
- * name says nothing about the address and the search has to go on by address.
+ * name does not decide it and the search has to go on by address, which reports several accounts as such.
  */
 export async function accountForTypedAddress({
   serviceConfig,
@@ -40,8 +59,10 @@ export async function accountForTypedAddress({
   if (!sameAddress) return undefined;
 
   // nobody has proven the address on this account; somebody else may have
-  const holders = preferVerified((await listUsers({ serviceConfig, email: typed, organizationId, all: true })).result ?? []);
-  return holders.length === 1 ? holders[0] : match;
+  const { result } = await listUsers({ serviceConfig, email: typed, organizationId, all: true });
+  const holders = await preferOwner(serviceConfig, result ?? []);
+  if (!holders.length) return match;
+  return holders.length === 1 ? holders[0] : undefined;
 }
 
 /**

@@ -43,7 +43,8 @@ export function providerRunsMailbox(idp: { type?: IDPType; name?: string } | und
 
 /**
  * The Google provider type, or a generic OIDC provider an administrator named exactly "Google" (how the test stacks
- * stand in for Google). Both the type and the name can only be set by an instance administrator, never by a claim.
+ * stand in for Google). Type and name are set by whoever may manage providers: an administrator of the instance or an
+ * owner of the organisation, who can add one of its own. Customers have neither role, and no claim changes them.
  */
 function isGoogle(idp: { type?: IDPType; name?: string } | undefined): boolean {
   return idp?.type === IDPType.IDP_TYPE_GOOGLE || (idp?.type === IDPType.IDP_TYPE_OIDC && idp.name === "Google");

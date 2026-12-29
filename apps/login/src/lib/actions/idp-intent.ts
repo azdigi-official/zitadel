@@ -1,6 +1,6 @@
 "use server";
 
-import { preferVerified } from "@/lib/azdigi/account-lookup";
+import { preferOwner } from "@/lib/azdigi/account-lookup";
 import { rememberVerifiedAddress } from "@/lib/azdigi/address-history";
 import { enrolmentAuthorizationError } from "@/lib/azdigi/enrolment-guard";
 import { createAccountForCodeStep, startIdpCodeStep } from "@/lib/azdigi/idp-code-step";
@@ -25,6 +25,7 @@ import {
   getIDPByID,
   getSession,
   getUserByID,
+  listIDPLinks,
   listUsers,
   retrieveIDPIntent,
   ServiceConfig,
@@ -131,8 +132,12 @@ function buildCreateUserRequest(intent: IDPIntentResult, organizationId: string)
  * Prefers the new `user_action.update_user` oneof (UpdateUserRequest, which supports metadata).
  * Falls back to the deprecated `update_human_user` field for older API responses.
  *
- * Note: we intentionally sync only profile, email, phone and metadata here (not the username) to
+ * Note: we intentionally sync only profile and metadata here (not the username) to
  * preserve the existing auto-update behaviour and avoid invalidating sessions on every login.
+ *
+ * AZDIGI: not the address and the phone number either, which upstream does. Both are ways into the account, and the
+ * provider may call them verified without running the mailbox (idp-mailbox.ts). Written by the login, the change would
+ * also look like an operator's, after which every way to sign in is kept (address-history.ts).
  */
 function buildUpdateUserRequest(intent: IDPIntentResult, userId: string): UpdateUserRequest | undefined {
   if (intent.userAction?.case === "updateUser") {
@@ -154,8 +159,6 @@ function buildUpdateUserRequest(intent: IDPIntentResult, userId: string): Update
             case: "human",
             value: {
               profile: human.profile,
-              email: human.email,
-              phone: human.phone,
             },
           }
         : undefined,
@@ -182,8 +185,6 @@ function buildUpdateUserRequest(intent: IDPIntentResult, userId: string): Update
                 gender: update.profile.gender,
               }
             : undefined,
-          email: update.email,
-          phone: update.phone,
         },
       },
     });
@@ -456,6 +457,17 @@ async function handleExplicitLinking(ctx: IDPHandlerContext): Promise<IDPHandler
 }
 
 /**
+ * AZDIGI: is the external identity linked to the account now? Zitadel looks at the link when the provider answers, notes
+ * the account in the intent and accepts that for an hour. Whoever keeps such an answer could otherwise still sign in
+ * after the link was removed, also to an account that has gone to the owner of another address since.
+ */
+async function isStillLinked(ctx: IDPHandlerContext, userId: string): Promise<boolean> {
+  const { idpId, userId: externalId } = ctx.intent.idpInformation!;
+  const { result } = await listIDPLinks({ serviceConfig: ctx.serviceConfig, userId });
+  return (result ?? []).some((link) => link.idpId === idpId && link.userId === externalId);
+}
+
+/**
  * CASE 2: User exists and should sign in
  */
 async function handleUserExists(ctx: IDPHandlerContext): Promise<IDPHandlerResult> {
@@ -464,6 +476,11 @@ async function handleUserExists(ctx: IDPHandlerContext): Promise<IDPHandlerResul
   const { options, serviceConfig, t } = ctx;
 
   if (userId && !sessionId) {
+    if (!(await isStillLinked(ctx, userId))) {
+      logger.warn("The external identity is no longer linked to the account of the intent", { userId });
+      return { redirect: `/idp/${ctx.params.provider}/failure?${ctx.buildRedirectParams()}` };
+    }
+
     // Auto-update user if enabled. Uses the non-deprecated UpdateUser endpoint so that
     // metadata provided by the action response is applied in the same request.
     const updateUserRequest = options?.isAutoUpdate ? buildUpdateUserRequest(ctx.intent, userId) : undefined;
@@ -556,9 +573,9 @@ async function handleAutoLinking(ctx: IDPHandlerContext): Promise<IDPHandlerResu
     if (!linkOrg) {
       foundUser = null;
     } else if (options.autoLinking === AutoLinkingOption.EMAIL && email && emailVerified) {
-      foundUser = await listUsers({ serviceConfig, email, organizationId: linkOrg, all: true }).then((response) =>
+      foundUser = await listUsers({ serviceConfig, email, organizationId: linkOrg, all: true }).then(async (response) =>
         // AZDIGI: strangers may carry the address on their accounts, unverified
-        onlyMatch({ result: preferVerified(response.result ?? []) }),
+        onlyMatch({ result: await preferOwner(serviceConfig, response.result ?? []) }),
       );
     } else if (options.autoLinking === AutoLinkingOption.USERNAME) {
       foundUser = await listUsers({

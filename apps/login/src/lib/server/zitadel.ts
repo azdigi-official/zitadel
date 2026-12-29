@@ -1,9 +1,10 @@
 import "server-only";
 
-import { accountForTypedAddress, preferVerified } from "@/lib/azdigi/account-lookup";
+import { accountForTypedAddress, preferOwner } from "@/lib/azdigi/account-lookup";
 import { createConnectTransport } from "@connectrpc/connect-node";
 import { Client, create, Duration } from "@zitadel/client";
 import { makeReqCtx } from "@zitadel/client/v2";
+import { TextFilterMethod } from "@zitadel/proto/zitadel/filter/v2/filter_pb";
 import { IdentityProviderService } from "@zitadel/proto/zitadel/idp/v2/idp_service_pb";
 import { OrganizationSchema, TextQueryMethod } from "@zitadel/proto/zitadel/object/v2/object_pb";
 import { CreateCallbackRequest, OIDCService } from "@zitadel/proto/zitadel/oidc/v2/oidc_service_pb";
@@ -282,6 +283,24 @@ export async function getUserMetadata({ serviceConfig, userId, key }: WithServic
   );
   const entry = resp.metadata?.find((m) => m.key === key);
   return entry?.value ? new TextDecoder().decode(entry.value) : undefined;
+}
+
+/** AZDIGI: the keys of the user's metadata that start with `prefix`. */
+export async function listUserMetadataKeys({
+  serviceConfig,
+  userId,
+  prefix,
+}: WithServiceConfig<{ userId: string; prefix: string }>): Promise<string[]> {
+  const userService: Client<typeof UserService> = await createServiceForHost(UserService, serviceConfig);
+
+  const resp = await userService.listUserMetadata(
+    {
+      userId,
+      filters: [{ filter: { case: "keyFilter", value: { key: prefix, method: TextFilterMethod.STARTS_WITH } } }],
+    },
+    {},
+  );
+  return (resp.metadata ?? []).map((m) => m.key).filter((key) => key.startsWith(prefix));
 }
 
 export async function addOTPEmail({ serviceConfig, userId }: WithServiceConfig<{ userId: string }>) {
@@ -929,7 +948,9 @@ export async function searchUsers({
   }
 
   // AZDIGI: customers can put somebody else's address on their account, unverified
-  const accounts = searchValue.includes("@") ? preferVerified(emailOrPhoneResult.result) : emailOrPhoneResult.result;
+  const accounts = searchValue.includes("@")
+    ? await preferOwner(serviceConfig, emailOrPhoneResult.result)
+    : emailOrPhoneResult.result;
 
   if (accounts.length > 1) {
     return { error: t("errors.multipleUsersFound") };

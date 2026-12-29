@@ -44,6 +44,8 @@ vi.mock("@/lib/server/zitadel", () => ({
   listUsers: vi.fn(),
   createUser: vi.fn(),
   getUserMetadata: vi.fn(),
+  listUserMetadataKeys: vi.fn(async () => []),
+  listIDPLinks: vi.fn(),
   getLoginSettings: vi.fn(),
   getOrgsByDomain: vi.fn(),
   getActiveIdentityProviders: vi.fn(),
@@ -177,6 +179,7 @@ describe("processIDPCallback", () => {
     const {
       retrieveIDPIntent,
       getIDPByID,
+      listIDPLinks,
       updateUser,
       addIDPLink,
       listUsers,
@@ -243,6 +246,8 @@ describe("processIDPCallback", () => {
       serviceConfig: { baseUrl: "https://api.example.com" },
     });
     mockRetrieveIDPIntent.mockResolvedValue(defaultIntent);
+    // AZDIGI: the identity of the intent is still linked; a link that is gone is tested in previous-holder.test.ts
+    vi.mocked(listIDPLinks).mockResolvedValue({ result: [{ idpId: "idp123", userId: "user123" }] } as any);
     mockGetIDPByID.mockResolvedValue(defaultIdp);
     mockCreateNewSessionFromIdpIntent.mockResolvedValue({
       redirect: "https://app.example.com/success",
@@ -457,11 +462,12 @@ describe("processIDPCallback", () => {
                 givenName: "Test",
                 familyName: "User 1",
               }),
-              email: defaultIntent.updateHumanUser.email,
             }),
           }),
         }),
       });
+      // AZDIGI: the provider does not change the address (previous-holder.test.ts)
+      expect(mockUpdateUser.mock.calls[0][0].request.userType.value.email).toBeUndefined();
     });
 
     test("should auto-update user from the new update_user action including metadata", async () => {
@@ -506,12 +512,12 @@ describe("processIDPCallback", () => {
             case: "human",
             value: expect.objectContaining({
               profile: { givenName: "Test", familyName: "User 1" },
-              email: { email: "test@example.com" },
             }),
           }),
           metadata,
         }),
       });
+      expect(mockUpdateUser.mock.calls[0][0].request.userType.value.email).toBeUndefined();
     });
 
     test("should auto-update metadata even when the update_user action has no human userType", async () => {

@@ -191,7 +191,9 @@ describe("registerUserAndLinkToIDP (AZDIGI)", () => {
     vi.mocked(zitadel.retrieveIDPIntent).mockResolvedValue(intent("me@corp.example", false) as any);
     expect(await registerUserAndLinkToIDP(command)).toHaveProperty("error");
     vi.mocked(zitadel.retrieveIDPIntent).mockResolvedValue(intent("me@corp.example") as any);
-    vi.mocked(zitadel.listUsers).mockResolvedValue({ result: [{ userId: "other" }] } as any);
+    vi.mocked(zitadel.listUsers).mockResolvedValue({
+      result: [{ userId: "other", type: { case: "human", value: { email: { isVerified: true } } } }],
+    } as any);
     expect(await registerUserAndLinkToIDP(command)).toHaveProperty("error");
     expect(created()).toEqual([]);
     expect(zitadel.addIDPLink).not.toHaveBeenCalled();
