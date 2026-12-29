@@ -3,6 +3,7 @@ import { DynamicTheme } from "@/components/dynamic-theme";
 import { Translated } from "@/components/translated";
 import { UserAvatar } from "@/components/user-avatar";
 import { VerifyForm } from "@/components/verify-form";
+import { hidingUnknownAccountsInSearch } from "@/lib/azdigi/decoy";
 import { UNKNOWN_USER_ID } from "@/lib/constants";
 import { getServiceConfig } from "@/lib/server/service-url";
 import { loadMostRecentSession } from "@/lib/server/session";
@@ -58,7 +59,12 @@ export default async function Page(props: { searchParams: Promise<any> }) {
 
   if (!id && loginName) {
     if (!loginSettings) {
-      loginSettings = await getLoginSettings({ serviceConfig, organization });
+      // AZDIGI: a name nobody has gets the same form, and an account shows no more than the typed name (decoy.ts)
+      loginSettings = await hidingUnknownAccountsInSearch(
+        serviceConfig,
+        await getLoginSettings({ serviceConfig, organization }),
+        { searched: organization, settingsOf: organization },
+      );
     }
 
     if (!loginSettings) {

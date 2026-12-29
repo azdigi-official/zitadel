@@ -1,4 +1,5 @@
 import { changePassword, checkSessionAndSetPassword, resetPassword, sendPassword } from "@/lib/actions/password";
+import { resetLimiters } from "@/lib/azdigi/rate-limit";
 import { ClassifiedConnectError } from "@/lib/server/grpc/interceptors/error-classification";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { AuthenticationMethodType } from "@zitadel/proto/zitadel/user/v2/user_service_pb";
@@ -8,6 +9,7 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 // AZDIGI: decoy timing and the OTP-first allow-list are tested in lib/azdigi; keep them out of the stock cases
 vi.mock("@/lib/azdigi/decoy", () => ({
   hidingUnknownAccounts: async (_cfg: unknown, settings: unknown) => settings,
+  hidingUnknownAccountsInSearch: async (_cfg: unknown, settings: unknown) => settings,
   withMinimumDuration: (run: () => Promise<unknown>) => run(),
   withMinimumDurationWhen: (run: () => Promise<unknown>) => run(),
 }));
@@ -43,6 +45,8 @@ vi.mock("@/lib/server/zitadel", () => ({
   getLockoutSettings: vi.fn(),
   passwordReset: vi.fn(),
   getUserByID: vi.fn(),
+  getUserMetadata: vi.fn(),
+  listUserMetadataKeys: vi.fn(async () => []),
   setUserPassword: vi.fn(),
   getPasswordExpirySettings: vi.fn(),
   searchUsers: vi.fn(),
@@ -624,6 +628,7 @@ describe("resetPassword", () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    resetLimiters();
 
     const { headers } = await import("next/headers");
     const { getTranslations } = await import("next-intl/server");
@@ -791,5 +796,38 @@ describe("changePassword", () => {
 
     expect(result).toEqual({ error: "errors.couldNotSendResetLink" });
     expect(mockSetUserPassword).not.toHaveBeenCalled();
+  });
+
+  describe("first password without a code (AZDIGI)", () => {
+    const user = (isVerified: boolean) => ({
+      user: { userId: "u1", type: { case: "human", value: { email: { email: "a@example.test", isVerified } } } },
+    });
+
+    beforeEach(async () => {
+      const { listAuthenticationMethodTypes } = await import("@/lib/server/zitadel");
+      const { checkUserVerification } = await import("@/lib/server/verify-helper");
+      vi.mocked(listAuthenticationMethodTypes).mockResolvedValue({ authMethodTypes: [] } as any);
+      vi.mocked(checkUserVerification).mockResolvedValue(true);
+      mockSetUserPassword.mockResolvedValue({});
+    });
+
+    test("is refused while the address is not verified", async () => {
+      mockGetUserByID.mockResolvedValue(user(false));
+      expect(await changePassword({ userId: "u1", password: "New-Password-1!" })).toEqual({
+        error: "errors.verificationRequired",
+      });
+      expect(mockSetUserPassword).not.toHaveBeenCalled();
+    });
+
+    test("is set in the browser that has just verified the address", async () => {
+      mockGetUserByID.mockResolvedValue(user(true));
+      expect(await changePassword({ userId: "u1", password: "New-Password-1!" })).toEqual({});
+      expect(mockSetUserPassword).toHaveBeenCalled();
+    });
+
+    test("the mailed reset code keeps working whatever the state of the address", async () => {
+      mockGetUserByID.mockResolvedValue(user(false));
+      expect(await changePassword({ userId: "u1", password: "New-Password-1!", code: "ABC" })).toEqual({});
+    });
   });
 });

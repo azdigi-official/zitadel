@@ -34,6 +34,8 @@ export function VerifyForm({ userId, loginName, organization, requestId, code, i
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const codeSent = searchParams.get("codeSent") === "true";
+  // AZDIGI: the way to sign in chosen at registration, set up right after the address is verified
+  const setup = searchParams.get("setup") ?? undefined;
 
   const { register, handleSubmit, formState } = useForm<Inputs>({
     mode: "onChange",
@@ -64,6 +66,7 @@ export function VerifyForm({ userId, loginName, organization, requestId, code, i
       userId,
       isInvite: isInvite,
       requestId: requestId,
+      setup,
     })
       .catch(() => {
         setError(t("errors.couldNotResendEmail"));
@@ -101,6 +104,7 @@ export function VerifyForm({ userId, loginName, organization, requestId, code, i
           loginName: loginName,
           organization: organization,
           requestId: requestId,
+          setup,
         });
 
         handleServerActionResponse(response, router, setSamlData, setError);
@@ -110,7 +114,7 @@ export function VerifyForm({ userId, loginName, organization, requestId, code, i
         setLoading(false);
       }
     },
-    [isInvite, userId, loginName, organization, requestId, router, t],
+    [isInvite, userId, loginName, organization, requestId, setup, router, t],
   );
 
   useEffect(() => {
@@ -127,6 +131,14 @@ export function VerifyForm({ userId, loginName, organization, requestId, code, i
         <div className="w-full py-4">
           <Alert type={AlertType.INFO}>
             <Translated i18nKey="verify.codeSent" namespace="verify" />
+          </Alert>
+        </div>
+      )}
+      {/* AZDIGI: why somebody who has just signed in with Google is asked for a code (lib/azdigi/idp-code-step.ts) */}
+      {searchParams.get("provider") === "google" && (
+        <div className="w-full pb-4" data-testid="google-code-note">
+          <Alert type={AlertType.INFO}>
+            <Translated i18nKey="verify.googleNote" namespace="verify" />
           </Alert>
         </div>
       )}

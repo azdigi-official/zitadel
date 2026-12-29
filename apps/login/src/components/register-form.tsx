@@ -70,7 +70,7 @@ export function RegisterForm({
 
   const router = useRouter();
 
-  async function submitAndRegister(values: Inputs) {
+  async function submitAndRegister(values: Inputs, method: "otp" | "passkey" | "password") {
     setLoading(true);
     try {
       const response = await registerUser({
@@ -79,7 +79,7 @@ export function RegisterForm({
         lastName: values.lastname,
         organization: organization,
         requestId: requestId,
-        method: selected === AuthenticationMethod.Otp ? "otp" : "passkey",
+        method,
       });
 
       handleServerActionResponse(response, router, setSamlData, setError);
@@ -89,25 +89,6 @@ export function RegisterForm({
       setError(t("errors.couldNotRegisterUser"));
     } finally {
       setLoading(false);
-    }
-  }
-
-  async function submitAndContinue(value: Inputs, withPassword: boolean = false) {
-    const registerParams: any = value;
-
-    if (organization) {
-      registerParams.organization = organization;
-    }
-
-    if (requestId) {
-      registerParams.requestId = requestId;
-    }
-
-    // redirect user to /register/password if password is chosen
-    if (withPassword) {
-      return router.push(`/register/password?` + new URLSearchParams(registerParams));
-    } else {
-      return submitAndRegister(value);
     }
   }
 
@@ -209,7 +190,11 @@ export function RegisterForm({
                     ? !(selected === methods[0]) // choose selection if both available
                     : !!loginSettings?.allowLocalAuthentication; // if password is chosen
               // set password as default if only password is allowed
-              return submitAndContinue(values, usePasswordToContinue);
+              // AZDIGI: the password is chosen after the address is verified, never sent with the registration
+              return submitAndRegister(
+                values,
+                selected === AuthenticationMethod.Otp ? "otp" : usePasswordToContinue ? "password" : "passkey",
+              );
             })}
             data-testid="submit-button"
           >

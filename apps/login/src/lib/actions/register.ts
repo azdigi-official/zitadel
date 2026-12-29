@@ -1,6 +1,11 @@
 "use server";
 
 import { completeFlowOrGetUrl } from "@/lib/actions/flow";
+import { addressIsTaken } from "@/lib/azdigi/account-lookup";
+import { createAccountForCodeStep, startIdpCodeStep } from "@/lib/azdigi/idp-code-step";
+import { verifyEmailFromIdp } from "@/lib/azdigi/idp-email";
+import { intentMailbox, providerRunsMailbox } from "@/lib/azdigi/idp-mailbox";
+import { idpCreationRefusal, idpTargetOrg } from "@/lib/azdigi/idp-org";
 import { registrationOrgId } from "@/lib/azdigi/org-lookup";
 import { sendVerificationOnce } from "@/lib/azdigi/verification-mail";
 import { getBindingIdCookie } from "@/lib/server/fingerprint";
@@ -8,19 +13,18 @@ import { isIdpFlowProofValid } from "@/lib/server/idp-flow-proof";
 import { createLogger } from "@/lib/server/logger";
 import { getServiceConfig } from "@/lib/server/service-url";
 import { createSessionAndUpdateCookie, createSessionForIdpAndUpdateCookie } from "@/lib/server/session-cookie";
-import { setUserVerificationCheckCookie } from "@/lib/server/verification-check";
-import { checkEmailVerification, checkMFAFactors } from "@/lib/server/verify-helper";
+import { checkMFAFactors } from "@/lib/server/verify-helper";
 import {
   addHumanUser,
   addIDPLink,
+  getIDPByID,
   getLoginSettings,
-  getUserByID,
   listAuthenticationMethodTypes,
   retrieveIDPIntent,
 } from "@/lib/server/zitadel";
 import { Code, ConnectError, Duration, create } from "@zitadel/client";
 import { Factors } from "@zitadel/proto/zitadel/session/v2/session_pb";
-import { Checks, ChecksJson, ChecksSchema } from "@zitadel/proto/zitadel/session/v2/session_service_pb";
+import { Checks, ChecksSchema } from "@zitadel/proto/zitadel/session/v2/session_service_pb";
 import { getTranslations } from "next-intl/server";
 import { headers } from "next/headers";
 
@@ -59,11 +63,10 @@ type RegisterUserCommand = {
   email: string;
   firstName: string;
   lastName: string;
-  password?: string;
   /** AZDIGI: ignored, self-registration always lands in the organisation named by AZDIGI_REGISTER_ORG_NAME */
   organization: string;
   requestId?: string;
-  /** AZDIGI: "otp" registers without password or passkey; the email code becomes the first factor after verification */
+  /** AZDIGI: what the user wants to set up once the address is verified; "otp" (or nothing) sets nothing up */
   method?: "otp" | "passkey" | "password";
 };
 
@@ -94,10 +97,6 @@ export async function registerUser(
   if (!organization) {
     return { error: t("errors.registerNotAllowed") };
   }
-  if (command.method === "otp") {
-    command = { ...command, password: undefined };
-  }
-
   const loginSettings = await getLoginSettings({ serviceConfig, organization, fresh: true });
 
   if (!loginSettings) {
@@ -108,16 +107,26 @@ export async function registerUser(
     return { error: t("errors.registerNotAllowed") };
   }
 
-  if (command.password && !loginSettings.allowLocalAuthentication) {
+  if (command.method === "password" && !loginSettings.allowLocalAuthentication) {
     return { error: t("errors.localAuthenticationNotAllowed") };
   }
 
+  // AZDIGI: a second account for a verified address would leave its owner with an ambiguous sign-in. The login name of
+  // the first may be another one, so Zitadel does not refuse it; the answer is the one for a taken login name.
+  if (await addressIsTaken(serviceConfig, command.email, organization).catch(() => true)) {
+    logger.info("Registration refused, the address is taken or could not be checked");
+    return { error: t("errors.couldNotCreateUser") };
+  }
+
+  // AZDIGI: the account starts without any way to sign in, whatever the request carries. A password or passkey stored
+  // before the address is verified would belong to whoever typed the address and keep working after its owner has
+  // verified it.
   const addResponse = await addHumanUser({
     serviceConfig,
     email: command.email,
     firstName: command.firstName,
     lastName: command.lastName,
-    password: command.password ? command.password : undefined,
+    password: undefined,
     organization,
   }).catch((error) => {
     logger.error("Failed to create user", { error });
@@ -128,23 +137,13 @@ export async function registerUser(
     return { error: t("errors.couldNotCreateUser") };
   }
 
-  let checkPayload: any = {
+  const checks = create(ChecksSchema, {
     user: { search: { case: "userId", value: addResponse.userId } },
-  };
-
-  if (command.password) {
-    checkPayload = {
-      ...checkPayload,
-      password: { password: command.password },
-    } as ChecksJson;
-  }
-
-  const checks = create(ChecksSchema, checkPayload);
+  });
 
   const result = await createSessionWithRetry({
     checks,
     requestId: command.requestId,
-    lifetime: command.password ? loginSettings?.passwordCheckLifetime : undefined,
   }).catch((error) => {
     logger.error("Failed to create session after user creation", { error });
     return null;
@@ -156,74 +155,30 @@ export async function registerUser(
     return { error: t("errors.couldNotCreateSession") };
   }
 
-  if (!command.password) {
-    const params = new URLSearchParams({
-      loginName: session.factors.user.loginName,
-      organization: session.factors.user.organizationId,
-    });
+  const user = session.factors.user;
+  const params = new URLSearchParams({ loginName: user.loginName, organization: user.organizationId });
 
-    if (command.requestId) {
-      params.append("requestId", command.requestId);
-    }
-
-    // AZDIGI: email-code registration: verify the address first; sendVerification then grants otp_email and the policy
-    // sends the user to /otp/email (no passkey, no password)
-    if (command.method === "otp") {
-      params.set("userId", session.factors.user.id);
-      if (await sendVerificationOnce({ userId: session.factors.user.id, isInvite: false, requestId: command.requestId })) {
-        params.set("codeSent", "true");
-      }
-      return { redirect: "/verify?" + params };
-    }
-
-    // Set verification cookie for users registering with passkey (no password)
-    // This allows them to proceed with passkey registration without additional verification
-    await setUserVerificationCheckCookie(session.factors.user.id);
-
-    return { redirect: "/passkey/set?" + params };
-  } else {
-    const userResponse = await getUserByID({ serviceConfig, userId: session?.factors?.user?.id }).catch((error) => {
-      logger.error("Failed to get user after session creation", { error });
-      return null;
-    });
-
-    if (!userResponse?.user) {
-      return { error: t("errors.userNotFound") };
-    }
-
-    const humanUser = userResponse.user.type.case === "human" ? userResponse.user.type.value : undefined;
-
-    const emailVerificationCheck = await checkEmailVerification(
-      session,
-      humanUser,
-      session.factors.user.organizationId,
-      command.requestId,
-    );
-
-    if (emailVerificationCheck?.redirect) {
-      return emailVerificationCheck;
-    }
-
-    return completeFlowOrGetUrl(
-      command.requestId && session.id
-        ? {
-            sessionId: session.id,
-            requestId: command.requestId,
-            organization: session.factors.user.organizationId,
-          }
-        : {
-            loginName: session.factors.user.loginName,
-            organization: session.factors.user.organizationId,
-          },
-      loginSettings?.defaultRedirectUri,
-    );
+  if (command.requestId) {
+    params.append("requestId", command.requestId);
   }
+
+  // AZDIGI: verify the address first; sendVerification then leads to the chosen set-up, or grants the emailed code as
+  // the first factor of a customer who chose none
+  params.set("userId", user.id);
+  const setup = command.method === "password" || command.method === "passkey" ? command.method : undefined;
+  if (setup) {
+    params.set("setup", setup);
+  }
+  if (await sendVerificationOnce({ userId: user.id, isInvite: false, requestId: command.requestId, setup })) {
+    params.set("codeSent", "true");
+  }
+  return { redirect: "/verify?" + params };
 }
 
 type RegisterUserAndLinkToIDPommand = {
-  email: string;
   firstName: string;
   lastName: string;
+  /** AZDIGI: only a wish, lib/azdigi/idp-org.ts decides */
   organization: string;
   requestId?: string;
   idpIntent: {
@@ -244,14 +199,17 @@ export async function registerUserAndLinkToIDP(
   command: RegisterUserAndLinkToIDPommand,
 ): Promise<{ error: string } | { redirect: string } | { samlData: { url: string; fields: Record<string, string> } }> {
   const t = await getTranslations("register");
-  command = { ...command, email: typeof command.email === "string" ? command.email.trim() : command.email };
-  const whitespace = await emailWhitespaceError(command.email);
-  if (whitespace) return { error: whitespace };
 
   const _headers = await headers();
   const { serviceConfig } = getServiceConfig(_headers);
 
-  const loginSettings = await getLoginSettings({ serviceConfig, organization: command.organization });
+  // AZDIGI: the same organisation rule as the automatic creation, never the one the browser names
+  const organization = await idpTargetOrg(serviceConfig, command.organization);
+  if (!organization) {
+    return { error: t("errors.registerNotAllowed") };
+  }
+
+  const loginSettings = await getLoginSettings({ serviceConfig, organization, fresh: true });
 
   if (!loginSettings) {
     return { error: t("errors.couldNotGetLoginSettings") };
@@ -281,17 +239,59 @@ export async function registerUserAndLinkToIDP(
 
   const idpInformation = intent?.idpInformation;
 
-  if (!idpInformation?.idpId || !idpInformation.userId) {
+  if (!intent || !idpInformation?.idpId || !idpInformation.userId) {
     return { error: t("errors.couldNotLinkIDP") };
+  }
+
+  // AZDIGI: the address comes from the provider as well. One typed in the browser would let anybody hang their own
+  // Google account on an account in somebody else's name.
+  const mailbox = intentMailbox(intent);
+  const refusal = await idpCreationRefusal({
+    serviceConfig,
+    organizationId: organization,
+    email: mailbox.email,
+    emailVerified: mailbox.verified,
+  });
+  if (refusal || !mailbox.email) {
+    logger.info("Account creation from the identity provider refused", { reason: refusal });
+    return { error: t("errors.couldNotCreateUser") };
+  }
+
+  // AZDIGI: only a provider that runs the mailbox proves it; otherwise the code comes first (lib/azdigi/idp-code-step.ts)
+  const idp = await getIDPByID({ serviceConfig, id: idpInformation.idpId }).catch(() => undefined);
+  const codeStep = {
+    email: mailbox.email,
+    organization,
+    requestId: command.requestId,
+    intentId: command.idpIntent.idpIntentId,
+    intentToken: command.idpIntent.idpIntentToken,
+  };
+  if (!providerRunsMailbox(idp, intent)) {
+    return createAccountForCodeStep({
+      ...codeStep,
+      serviceConfig,
+      firstName: command.firstName,
+      lastName: command.lastName,
+    });
   }
 
   const addUserResponse = await addHumanUser({
     serviceConfig,
-    email: command.email,
+    email: mailbox.email,
     firstName: command.firstName,
     lastName: command.lastName,
-    organization: command.organization,
+    organization,
   });
+
+  const verified = await verifyEmailFromIdp({
+    serviceConfig,
+    userId: addUserResponse.userId,
+    providerEmail: mailbox.email,
+    providerEmailVerified: mailbox.verified,
+  });
+  if (!verified) {
+    return startIdpCodeStep({ ...codeStep, userId: addUserResponse.userId });
+  }
 
   const idpLink = await addIDPLink({
     serviceConfig,
@@ -352,7 +352,7 @@ export async function registerUserAndLinkToIDP(
     session,
     loginSettings,
     authMethods || [], // Pass empty array if no auth methods
-    command.organization,
+    organization,
     command.requestId,
   );
 

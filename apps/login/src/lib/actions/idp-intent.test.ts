@@ -43,6 +43,9 @@ vi.mock("@/lib/server/zitadel", () => ({
   addIDPLink: vi.fn(),
   listUsers: vi.fn(),
   createUser: vi.fn(),
+  getUserMetadata: vi.fn(),
+  listUserMetadataKeys: vi.fn(async () => []),
+  listIDPLinks: vi.fn(),
   getLoginSettings: vi.fn(),
   getOrgsByDomain: vi.fn(),
   getActiveIdentityProviders: vi.fn(),
@@ -115,6 +118,9 @@ describe("processIDPCallback", () => {
       idpId: "idp123",
       userId: "user123",
       userName: "testuser",
+      // AZDIGI: Google runs the mailbox, so these cases link and create at once; the step with the mailed code for
+      // every other address is tested in first-verification.test.ts
+      rawInformation: { hd: "example.com" },
     },
     userId: "user123",
     addHumanUser: {
@@ -151,6 +157,8 @@ describe("processIDPCallback", () => {
 
   const defaultIdp = {
     id: "idp123",
+    name: "Google",
+    type: 10, // IDP_TYPE_GOOGLE
     config: {
       options: {
         isAutoUpdate: false,
@@ -171,6 +179,7 @@ describe("processIDPCallback", () => {
     const {
       retrieveIDPIntent,
       getIDPByID,
+      listIDPLinks,
       updateUser,
       addIDPLink,
       listUsers,
@@ -237,6 +246,8 @@ describe("processIDPCallback", () => {
       serviceConfig: { baseUrl: "https://api.example.com" },
     });
     mockRetrieveIDPIntent.mockResolvedValue(defaultIntent);
+    // AZDIGI: the identity of the intent is still linked; a link that is gone is tested in previous-holder.test.ts
+    vi.mocked(listIDPLinks).mockResolvedValue({ result: [{ idpId: "idp123", userId: "user123" }] } as any);
     mockGetIDPByID.mockResolvedValue(defaultIdp);
     mockCreateNewSessionFromIdpIntent.mockResolvedValue({
       redirect: "https://app.example.com/success",
@@ -247,6 +258,11 @@ describe("processIDPCallback", () => {
       userId: "user123",
       details: {
         resourceOwner: "org123",
+      },
+      // AZDIGI: nothing is linked to an account whose address is not verified
+      user: {
+        userId: "user123",
+        type: { case: "human", value: { email: { email: "test@example.com", isVerified: true } } },
       },
     });
     mockGetLoginSettings.mockResolvedValue({
@@ -446,11 +462,12 @@ describe("processIDPCallback", () => {
                 givenName: "Test",
                 familyName: "User 1",
               }),
-              email: defaultIntent.updateHumanUser.email,
             }),
           }),
         }),
       });
+      // AZDIGI: the provider does not change the address (previous-holder.test.ts)
+      expect(mockUpdateUser.mock.calls[0][0].request.userType.value.email).toBeUndefined();
     });
 
     test("should auto-update user from the new update_user action including metadata", async () => {
@@ -495,12 +512,12 @@ describe("processIDPCallback", () => {
             case: "human",
             value: expect.objectContaining({
               profile: { givenName: "Test", familyName: "User 1" },
-              email: { email: "test@example.com" },
             }),
           }),
           metadata,
         }),
       });
+      expect(mockUpdateUser.mock.calls[0][0].request.userType.value.email).toBeUndefined();
     });
 
     test("should auto-update metadata even when the update_user action has no human userType", async () => {
@@ -956,6 +973,7 @@ describe("processIDPCallback", () => {
         serviceConfig: { baseUrl: "https://api.example.com" },
         email: "test@example.com",
         organizationId: "org123",
+        all: true,
       });
       expect(mockAddIDPLink).toHaveBeenCalledWith({
         serviceConfig: { baseUrl: "https://api.example.com" },
@@ -1110,7 +1128,7 @@ describe("processIDPCallback", () => {
               case: "human",
               value: {
                 profile: { givenName: "Test", familyName: "User" },
-                email: { email: "test@example.com" },
+                email: { email: "test@example.com", verification: { case: "isVerified", value: true } },
                 idpLinks: [{ idpId: "idp123", userId: "ext123", userName: "testuser" }],
               },
             },
@@ -1445,6 +1463,10 @@ describe("processIDPCallback", () => {
 
     test("a returning user's address is marked verified from the provider before the session is created", async () => {
       const order: string[] = [];
+      mockGetUserByID.mockResolvedValue({
+        details: { resourceOwner: "org123" },
+        user: { type: { case: "human", value: { email: { email: "test@example.com", isVerified: false } } } },
+      });
       mockVerifyEmailFromIdp.mockImplementation(async () => (order.push("verify"), true));
       mockCreateNewSessionFromIdpIntent.mockImplementation(
         async () => (order.push("session"), { redirect: "https://app.example.com/success" }),
@@ -1457,6 +1479,7 @@ describe("processIDPCallback", () => {
         userId: "user123",
         providerEmail: "test@example.com",
         providerEmailVerified: true,
+        identity: { idpId: "idp123", userId: "user123" },
       });
       expect(order).toEqual(["verify", "session"]);
     });
@@ -1465,6 +1488,12 @@ describe("processIDPCallback", () => {
       autoLinkByEmail();
       mockIdpTargetOrg.mockResolvedValue("customers-org");
       mockListUsers.mockResolvedValue({ result: [{ userId: "found123", details: { resourceOwner: "customers-org" } }] });
+      // a customer created ahead of their first visit: nothing verified, no way to sign in yet
+      mockGetUserByID.mockResolvedValue({
+        details: { resourceOwner: "customers-org" },
+        user: { type: { case: "human", value: { email: { email: "test@example.com", isVerified: false } } } },
+      });
+      mockVerifyEmailFromIdp.mockResolvedValue(true);
 
       const result = await processIDPCallback({ ...defaultParams, organization: undefined });
 
@@ -1472,6 +1501,7 @@ describe("processIDPCallback", () => {
         serviceConfig: { baseUrl: "https://api.example.com" },
         email: "test@example.com",
         organizationId: "customers-org",
+        all: true,
       });
       expect(mockVerifyEmailFromIdp).toHaveBeenCalledWith(
         expect.objectContaining({ userId: "found123", providerEmailVerified: true }),

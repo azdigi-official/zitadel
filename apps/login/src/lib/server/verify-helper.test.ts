@@ -1,5 +1,6 @@
 import { getBindingIdCookie } from "@/lib/server/fingerprint";
 import { createVerificationCheck } from "@/lib/server/verification-check";
+import { getUserByID } from "@/lib/server/zitadel";
 import crypto from "crypto";
 import { cookies } from "next/headers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -345,6 +346,7 @@ vi.mock("@zitadel/client", () => ({
 }));
 
 vi.mock("next/headers", () => ({
+  headers: vi.fn(async () => new Headers({ host: "login.example.test" })),
   cookies: vi.fn(),
 }));
 
@@ -355,6 +357,8 @@ vi.mock("@/lib/server/fingerprint", () => ({
 
 vi.mock("@/lib/server/zitadel", () => ({
   getUserByID: vi.fn(),
+  getUserMetadata: vi.fn(),
+  listUserMetadataKeys: vi.fn(async () => []),
 }));
 
 describe("checkPasswordChangeRequired", () => {
@@ -629,6 +633,21 @@ describe("checkEmailVerification", () => {
 
     expect(result?.redirect).toContain("organization=custom-org");
   });
+
+  // AZDIGI: lib/azdigi/first-verification.ts
+  it("asks for a code again while ways to sign in from before the verification are still being removed", async () => {
+    process.env.EMAIL_VERIFICATION = "true";
+    const { listUserMetadataKeys } = await import("@/lib/server/zitadel");
+    const humanUser: any = { email: { isVerified: true } };
+    const check = () =>
+      checkEmailVerification(mockSession, humanUser, undefined, undefined, { baseUrl: "http://api" } as any);
+
+    vi.mocked(listUserMetadataKeys).mockResolvedValueOnce(["azdigi.credential_cleanup.1"]);
+    expect((await check())?.redirect).toContain("/verify");
+
+    vi.mocked(listUserMetadataKeys).mockResolvedValueOnce([]);
+    expect(await check()).toBeUndefined();
+  });
 });
 
 describe("checkUserVerification", () => {
@@ -643,9 +662,14 @@ describe("checkUserVerification", () => {
       get: vi.fn(),
     };
     vi.mocked(cookies).mockResolvedValue(mockCookies);
+    vi.stubEnv("ZITADEL_API_URL", "http://api");
+    vi.mocked(getUserByID).mockResolvedValue({
+      user: { type: { case: "human", value: { email: { email: "a@example.test" } } } },
+    } as any);
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     process.env.ZITADEL_SERVICE_USER_TOKEN = originalToken;
   });
 
@@ -656,12 +680,22 @@ describe("checkUserVerification", () => {
     } as any);
 
     mockCookies.get.mockReturnValue({
-      value: createVerificationCheck("user-123", "fingerprint-123"),
+      value: createVerificationCheck("user-123", "a@example.test", "fingerprint-123"),
     });
 
     const result = await checkUserVerification("user-123");
 
     expect(result).toBe(true);
+  });
+
+  it("should return false when the address was changed since, or the user cannot be read", async () => {
+    vi.mocked(getBindingIdCookie).mockResolvedValue({ name: "bindingId", value: "fingerprint-123" } as any);
+    mockCookies.get.mockReturnValue({
+      value: createVerificationCheck("user-123", "before@example.test", "fingerprint-123"),
+    });
+    expect(await checkUserVerification("user-123")).toBe(false);
+    vi.mocked(getUserByID).mockRejectedValue(new Error("unavailable"));
+    expect(await checkUserVerification("user-123")).toBe(false);
   });
 
   it("should return false for a verification check issued for another user", async () => {
@@ -671,7 +705,7 @@ describe("checkUserVerification", () => {
     } as any);
 
     mockCookies.get.mockReturnValue({
-      value: createVerificationCheck("attacker-user", "fingerprint-123"),
+      value: createVerificationCheck("attacker-user", "a@example.test", "fingerprint-123"),
     });
 
     const result = await checkUserVerification("user-123");
@@ -698,7 +732,7 @@ describe("checkUserVerification", () => {
     vi.mocked(getBindingIdCookie).mockResolvedValue(undefined);
 
     mockCookies.get.mockReturnValue({
-      value: createVerificationCheck("user-123", "fingerprint-123"),
+      value: createVerificationCheck("user-123", "a@example.test", "fingerprint-123"),
     });
 
     const result = await checkUserVerification("user-123");
@@ -741,7 +775,7 @@ describe("checkUserVerification", () => {
 
     expect(await checkUserVerification("user-123")).toBe(false);
 
-    const expected = createVerificationCheck("user-123", "fingerprint-123").split(".")[2];
+    const expected = createVerificationCheck("user-123", "a@example.test", "fingerprint-123").split(".")[2];
     expect(JSON.stringify(warn.mock.calls)).not.toContain(expected);
   });
 });

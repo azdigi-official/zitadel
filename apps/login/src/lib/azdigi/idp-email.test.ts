@@ -3,10 +3,14 @@ import { idpProvesAccountEmail, verifyEmailFromIdp } from "./idp-email";
 
 vi.mock("server-only", () => ({}));
 vi.mock("@zitadel/client", () => ({ create: vi.fn((_schema: unknown, data: unknown) => data) }));
-const resendEmailCode = vi.fn();
+const sendEmailCode = vi.fn();
 const verifyEmail = vi.fn();
-vi.mock("@/lib/server/service", () => ({ createServiceForHost: vi.fn(async () => ({ resendEmailCode, verifyEmail })) }));
+vi.mock("@/lib/server/service", () => ({ createServiceForHost: vi.fn(async () => ({ sendEmailCode, verifyEmail })) }));
 vi.mock("@/lib/server/zitadel", () => ({ getUserByID: vi.fn() }));
+// what the first verification removes is tested in lib/actions/first-verification.test.ts
+vi.mock("@/lib/azdigi/first-verification", () => ({
+  verifyAddress: vi.fn(async ({ redeem }: { redeem: () => Promise<unknown> }) => redeem()),
+}));
 
 const cfg = { baseUrl: "http://api" } as any;
 const userWith = (email: { email: string; isVerified?: boolean }) => ({
@@ -29,19 +33,19 @@ describe("verifyEmailFromIdp", () => {
   beforeEach(async () => {
     getUserByID = vi.mocked((await import("@/lib/server/zitadel")).getUserByID);
     getUserByID.mockReset();
-    resendEmailCode.mockReset();
+    sendEmailCode.mockReset();
     verifyEmail.mockReset();
   });
 
   test("issues a code to the server (no mail) and redeems it at once", async () => {
     getUserByID.mockResolvedValue(userWith({ email: "a@b.c" }));
-    resendEmailCode.mockResolvedValue({ verificationCode: "ABC123" });
+    sendEmailCode.mockResolvedValue({ verificationCode: "ABC123" });
 
     expect(
       await verifyEmailFromIdp({ serviceConfig: cfg, userId: "u1", providerEmail: "a@b.c", providerEmailVerified: true }),
     ).toBe(true);
 
-    expect(resendEmailCode).toHaveBeenCalledWith({ userId: "u1", verification: { case: "returnCode", value: {} } }, {});
+    expect(sendEmailCode).toHaveBeenCalledWith({ userId: "u1", verification: { case: "returnCode", value: {} } }, {});
     expect(verifyEmail).toHaveBeenCalledWith({ userId: "u1", verificationCode: "ABC123" }, {});
   });
 
@@ -54,12 +58,12 @@ describe("verifyEmailFromIdp", () => {
     expect(
       await verifyEmailFromIdp({ serviceConfig: cfg, userId: "u1", providerEmail: "a@b.c", providerEmailVerified: true }),
     ).toBe(false);
-    expect(resendEmailCode).not.toHaveBeenCalled();
+    expect(sendEmailCode).not.toHaveBeenCalled();
   });
 
   test("never throws: a failure leaves the regular email-code step", async () => {
     getUserByID.mockResolvedValue(userWith({ email: "a@b.c" }));
-    resendEmailCode.mockRejectedValue(new Error("permission denied"));
+    sendEmailCode.mockRejectedValue(new Error("permission denied"));
     expect(
       await verifyEmailFromIdp({ serviceConfig: cfg, userId: "u1", providerEmail: "a@b.c", providerEmailVerified: true }),
     ).toBe(false);

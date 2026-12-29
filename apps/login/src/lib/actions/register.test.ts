@@ -8,6 +8,18 @@ vi.mock("@/lib/server/zitadel", () => ({
   getUserByID: vi.fn(),
   listAuthenticationMethodTypes: vi.fn(),
   retrieveIDPIntent: vi.fn(),
+  // AZDIGI: Google runs the mailbox of these addresses; every other case is tested in first-verification.test.ts
+  getIDPByID: vi.fn(async () => ({ name: "Google", type: 10 })),
+  listUsers: vi.fn(),
+}));
+
+// AZDIGI: tested in lib/azdigi/idp-email.test.ts
+vi.mock("@/lib/azdigi/idp-email", () => ({ verifyEmailFromIdp: vi.fn(async () => true) }));
+
+// AZDIGI: the organisation rule and the creation refusal are tested in lib/azdigi/idp-org.test.ts
+vi.mock("@/lib/azdigi/idp-org", () => ({
+  idpTargetOrg: vi.fn(async (_cfg: unknown, requested?: string) => requested),
+  idpCreationRefusal: vi.fn(async () => null),
 }));
 
 vi.mock("@/lib/server/session-cookie", () => ({
@@ -49,8 +61,10 @@ vi.mock("next/headers", () => ({
   headers: vi.fn(() => new Headers()),
 }));
 
+/** AZDIGI: the address of the new account is the one the provider returned */
+const verifiedEmail = { email: { email: "new@example.com", verification: { case: "isVerified", value: true } } };
+
 const command = {
-  email: "new@example.com",
   firstName: "New",
   lastName: "User",
   organization: "org-1",
@@ -75,7 +89,13 @@ describe("registerUserAndLinkToIDP", () => {
 
   test("links the external identity from the intent, not identity fields from the request", async () => {
     zitadel.retrieveIDPIntent.mockResolvedValue({
-      idpInformation: { idpId: "idp-from-intent", userId: "external-user-from-intent", userName: "intent-name" },
+      idpInformation: {
+        idpId: "idp-from-intent",
+        userId: "external-user-from-intent",
+        userName: "intent-name",
+        rawInformation: { hd: "example.com" },
+      },
+      addHumanUser: verifiedEmail,
     });
 
     // a direct POST can still send the fields the action used to accept
@@ -94,7 +114,8 @@ describe("registerUserAndLinkToIDP", () => {
 
   test("uses the typed user name only when the IDP provided none", async () => {
     zitadel.retrieveIDPIntent.mockResolvedValue({
-      idpInformation: { idpId: "idp-1", userId: "external-user", userName: "" },
+      idpInformation: { idpId: "idp-1", userId: "external-user", userName: "", rawInformation: { hd: "example.com" } },
+      addHumanUser: verifiedEmail,
     });
 
     await registerUserAndLinkToIDP(command);

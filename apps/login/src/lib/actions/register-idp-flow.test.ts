@@ -18,8 +18,22 @@ vi.mock("@/lib/server/zitadel", () => ({
   listAuthenticationMethodTypes: vi.fn(),
   // vg5j: the identity to link is read from the intent
   retrieveIDPIntent: vi.fn().mockResolvedValue({
-    idpInformation: { idpId: "idp123", userId: "idp-user-123", userName: "testuser" },
+    idpInformation: { idpId: "idp123", userId: "idp-user-123", userName: "testuser", rawInformation: { hd: "example.com" } },
+    // AZDIGI: the address of the new account is the one the provider returned
+    addHumanUser: { email: { email: "test@example.com", verification: { case: "isVerified", value: true } } },
   }),
+  // AZDIGI: Google runs the mailbox of these addresses; every other case is tested in first-verification.test.ts
+  getIDPByID: vi.fn(async () => ({ name: "Google", type: 10 })),
+  listUsers: vi.fn(),
+}));
+
+// AZDIGI: tested in lib/azdigi/idp-email.test.ts
+vi.mock("@/lib/azdigi/idp-email", () => ({ verifyEmailFromIdp: vi.fn(async () => true) }));
+
+// AZDIGI: the organisation rule and the creation refusal are tested in lib/azdigi/idp-org.test.ts
+vi.mock("@/lib/azdigi/idp-org", () => ({
+  idpTargetOrg: vi.fn(async (_cfg: unknown, requested?: string) => requested),
+  idpCreationRefusal: vi.fn(async () => null),
 }));
 
 vi.mock("@/lib/server/session-cookie", () => ({
@@ -50,7 +64,6 @@ vi.mock("next-intl/server", () => ({
 
 describe("registerUserAndLinkToIDP", () => {
   const command = {
-    email: "test@example.com",
     firstName: "Test",
     lastName: "User",
     organization: "org123",

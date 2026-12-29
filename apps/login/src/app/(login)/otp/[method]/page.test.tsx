@@ -17,6 +17,7 @@ vi.mock("@/lib/server/zitadel", () => ({
   getLoginSettings: vi.fn(),
   getUserByID: vi.fn(async () => ({ user: undefined })),
   getUserMetadata: vi.fn(),
+  listUserMetadataKeys: vi.fn(async () => []),
 }));
 
 vi.mock("@/lib/server/session", () => ({

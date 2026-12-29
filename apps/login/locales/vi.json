@@ -213,7 +213,8 @@
       "orgResolutionFailed": "Không xác định được tổ chức để đăng ký",
       "sessionCreationFailed": "Không tạo được phiên hoặc không xác định được địa chỉ chuyển hướng",
       "unknownError": "Đã xảy ra lỗi không xác định",
-      "accountLocked": "Tài khoản đang tạm khoá. Hãy thử lại sau ít phút, hoặc liên hệ bộ phận hỗ trợ."
+      "accountLocked": "Tài khoản đang tạm khoá. Hãy thử lại sau ít phút, hoặc liên hệ bộ phận hỗ trợ.",
+      "accountNotCreated": "Chưa tạo được tài khoản bằng cách đăng nhập này. Hãy thử lại sau ít phút. Nếu vẫn không được, hãy liên hệ bộ phận hỗ trợ."
     },
     "signInWithZitadel": "Đăng nhập với AZDIGI"
   },
@@ -441,6 +442,7 @@
       "noCodeReceived": "Chưa nhận được mã?",
       "resendCode": "Gửi lại mã",
       "codeSent": "Mã vừa được gửi tới địa chỉ email của bạn.",
+      "googleNote": "Google không quản lý hộp thư này, nên bạn cần xác nhận một lần rằng địa chỉ này là của mình. Những lần sau chỉ cần đăng nhập bằng Google.",
       "submit": "Tiếp tục",
       "labels": {
         "code": "Mã"
@@ -454,6 +456,8 @@
       "couldNotVerifyUser": "Không xác minh được người dùng",
       "couldNotVerifyInvite": "Không xác minh được lời mời",
       "couldNotVerifyEmail": "Không xác minh được email",
+      "tryAgainLater": "Hiện chưa xác minh được địa chỉ này. Hãy thử lại sau ít phút.",
+      "verificationUnfinished": "Chưa hoàn tất được việc xác minh. Hãy gửi lại mã và thử lại.",
       "couldNotVerify": "Không xác minh được",
       "couldNotLoadUser": "Không tải được người dùng",
       "couldNotLoadAuthenticators": "Không tải được các phương thức xác thực",

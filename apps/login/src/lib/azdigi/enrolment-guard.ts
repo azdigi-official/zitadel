@@ -26,6 +26,7 @@ import { PasskeysType, SecondFactorType } from "@zitadel/proto/zitadel/settings/
 import { AuthenticationMethodType } from "@zitadel/proto/zitadel/user/v2/user_service_pb";
 import { registeredMethodsOf } from "./issue";
 import { hasVerifiedFirstFactor } from "./policy";
+import { hasVerifiedAddress } from "./verified-address";
 
 const STRONG = [AuthenticationMethodType.TOTP, AuthenticationMethodType.U2F, AuthenticationMethodType.PASSKEY];
 
@@ -101,6 +102,9 @@ async function settingsError(serviceConfig: ServiceConfig, session: Session, met
  * The one gate every enrolment entry point calls, in place of upstream's getEnrollmentAuthorizationError /
  * getSetupAuthorizationError. Returns null when allowed, otherwise the message to show. Every rule must hold:
  *
+ * All methods: the account's address is verified. Whoever registered an address that is not theirs could otherwise
+ * leave a way in that still works after the owner has verified the address.
+ *
  * Strong methods (passkey, TOTP, security key, IdP link)
  *  1. the session satisfies the organisation's login policy, or it is the first set-up (first factor proven, no strong
  *     factor on the account), or upstream's onboarding path (no sign-in method at all, verified in this browser);
@@ -122,6 +126,11 @@ export async function enrolmentAuthorizationError({
   method: EnrolmentMethod;
 }): Promise<string | null> {
   if (!session || session.factors?.user?.id !== userId) {
+    return ENROLMENT_REFUSED;
+  }
+
+  if (!(await hasVerifiedAddress(serviceConfig, userId))) {
+    console.warn("[azdigi] sign-in method enrolment refused: the address of the account is not verified", { userId });
     return ENROLMENT_REFUSED;
   }
 

@@ -5,7 +5,7 @@ import * as issue from "./issue";
 import * as otpChannel from "./otp-channel";
 import { pickSecondFactorStep, secondFactorStep } from "./second-factor-step";
 
-vi.mock("@/lib/server/zitadel", () => ({ getUserMetadata: vi.fn() }));
+vi.mock("@/lib/server/zitadel", () => ({ getUserMetadata: vi.fn(), listUserMetadataKeys: vi.fn(async () => []) }));
 vi.mock("./issue", () => ({ registeredMethodsOf: vi.fn() }));
 vi.mock("./otp-channel", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./otp-channel")>()),

@@ -1,5 +1,4 @@
 import { buildCSP } from "@/lib/server/csp";
-import { applyCustomHeaders } from "@/lib/server/custom-headers";
 import { createLogger } from "@/lib/server/logger";
 import { getServiceConfig } from "@/lib/server/service-url";
 import { NextRequest, NextResponse } from "next/server";
@@ -8,7 +7,7 @@ import { getIframeOrigins } from "./lib/server/security-settings";
 const logger = createLogger("middleware");
 
 export const config = {
-  matcher: ["/.well-known/:path*", "/oauth/:path*", "/oidc/:path*", "/idps/callback/:path*", "/saml/:path*", "/:path*"],
+  matcher: ["/:path*"],
 };
 
 export async function proxy(request: NextRequest) {
@@ -59,40 +58,11 @@ export async function proxy(request: NextRequest) {
     responseHeaders.set("X-Frame-Options", "deny");
   }
 
-  // Only proxy paths need to be rewritten to the ZITADEL backend
-  const proxyPaths = ["/.well-known/", "/oauth/", "/oidc/", "/idps/callback/", "/saml/", "/assets/"];
-  const isMatched = proxyPaths.some((prefix) => request.nextUrl.pathname.startsWith(prefix));
-
-  if (!isMatched) {
-    return NextResponse.next({
-      request: { headers: requestHeaders },
-      headers: responseHeaders,
-    });
-  }
-
-  // Proxy-specific headers
-  if (publicHost) {
-    requestHeaders.set("x-zitadel-public-host", publicHost);
-  }
-  if (instanceHost) {
-    requestHeaders.set("x-zitadel-instance-host", instanceHost);
-  }
-
-  // Apply headers from CUSTOM_REQUEST_HEADERS environment variable
-  applyCustomHeaders({
-    set: (key, value) => requestHeaders.set(key, value),
-    remove: (key) => requestHeaders.delete(key),
-  });
-
-  responseHeaders.set("Access-Control-Allow-Origin", "*");
-  responseHeaders.set("Access-Control-Allow-Headers", "*");
-
-  request.nextUrl.href = `${baseUrl}${request.nextUrl.pathname}${request.nextUrl.search}`;
-
-  return NextResponse.rewrite(request.nextUrl, {
-    request: {
-      headers: requestHeaders,
-    },
+  // AZDIGI: upstream forwards /.well-known, /oauth, /oidc, /saml, /idps/callback and /assets below the login to the
+  // Zitadel API here. The login is open to the Internet and the API is not, so that would be a way around the front
+  // door; no page of ours uses those paths (the front door serves the branding assets itself).
+  return NextResponse.next({
+    request: { headers: requestHeaders },
     headers: responseHeaders,
   });
 }

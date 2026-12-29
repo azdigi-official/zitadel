@@ -1,20 +1,24 @@
 // AZDIGI: the action calls lib/azdigi/enrolment-guard.ts (upstream's guard plus the policy rule for strong methods);
 // the gate itself is tested in lib/azdigi/enrolment-guard.test.ts.
 import { resendVerification, sendVerification, verifyTOTP } from "@/lib/actions/verify";
+import { verifyAddress } from "@/lib/azdigi/first-verification";
 import { resetLimiters } from "@/lib/azdigi/rate-limit";
 import { trySendVerification } from "@/lib/server/verification-email";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { getSessionCookieByLoginName } from "@/lib/server/cookies";
 import { createSessionAndUpdateCookie } from "@/lib/server/session-cookie";
+import { setUserVerificationCheckCookie } from "@/lib/server/verification-check";
 import {
   createInviteCode,
   getSession,
   getUserByID,
   listAuthenticationMethodTypes,
   verifyEmail,
+  verifyInviteCode,
   sendEmailCode as zitadelSendEmailCode,
 } from "@/lib/server/zitadel";
+import { AuthenticationMethodType } from "@zitadel/proto/zitadel/user/v2/user_service_pb";
 import { cookies, headers } from "next/headers";
 
 // Mock dependencies
@@ -42,8 +46,20 @@ vi.mock("@/lib/azdigi/enrolment-guard", () => ({
   enrolmentAuthorizationError: vi.fn(),
 }));
 
+// AZDIGI: what the first verification removes is tested in first-verification.test.ts; here the code is just redeemed
+vi.mock("@/lib/azdigi/first-verification", () => ({
+  CredentialCleanupError: class extends Error {},
+  verifyAddress: vi.fn(async ({ redeem }: { redeem: () => Promise<unknown> }) => {
+    await redeem();
+    return { cleaned: false, methods: [], endedSessions: new Set() };
+  }),
+}));
+
+// no Google sign-in waits for the code here
+vi.mock("@/lib/azdigi/idp-code-step", () => ({ finishIdpCodeStep: vi.fn(async () => undefined) }));
+
 vi.mock("next/headers", () => ({
-  headers: vi.fn(),
+  headers: vi.fn(async () => new Headers()),
   cookies: vi.fn(),
 }));
 
@@ -141,7 +157,7 @@ describe("sendVerification", () => {
     expect(mockCreateSessionAndUpdateCookie).toHaveBeenCalled();
     // The signed verification check is issued for the verified user
     const { setUserVerificationCheckCookie } = await import("@/lib/server/verification-check");
-    expect(setUserVerificationCheckCookie).toHaveBeenCalledWith("user-1");
+    expect(setUserVerificationCheckCookie).toHaveBeenCalledWith("user-1", expect.any(String));
   });
 
   test("should include requestId in /authenticator/set redirect when provided", async () => {
@@ -342,6 +358,25 @@ describe("trySendVerification", () => {
     });
   });
 
+  test.each(["password", "passkey"])("the link keeps the choice %s made at registration", async (setup) => {
+    await trySendVerification({ userId: "user-1", isInvite: false, requestId: "req-123", setup });
+
+    expect(mockSendEmailCode.mock.calls[0][0].urlTemplate).toBe(
+      `https://example.com/ui/v2/login/verify?code={{.Code}}&userId={{.UserID}}&organization={{.OrgID}}&requestId=req-123&setup=${setup}`,
+    );
+  });
+
+  test.each(["otp", "", "Password", "password&userId=other", "{{.Code}}"])(
+    "nothing but the two known choices gets into the link (%s)",
+    async (setup) => {
+      await trySendVerification({ userId: "user-1", isInvite: false, setup });
+
+      expect(mockSendEmailCode.mock.calls[0][0].urlTemplate).toBe(
+        "https://example.com/ui/v2/login/verify?code={{.Code}}&userId={{.UserID}}&organization={{.OrgID}}",
+      );
+    },
+  );
+
   test("should return false when sendEmailCode fails", async () => {
     mockSendEmailCode.mockRejectedValue(new Error("Network error"));
 
@@ -471,6 +506,35 @@ describe("sendVerification in the OTP-first organisation (AZDIGI)", () => {
     expect((result as { redirect: string }).redirect).toMatch(/^\/authenticator\/set\?/);
   });
 
+  test.each([
+    ["password", "/password/set?"],
+    ["passkey", "/passkey/set?"],
+  ])("a customer who chose %s at registration sets it up after the code, in this browser", async (setup, path) => {
+    const zitadel = await import("@/lib/server/zitadel");
+    vi.mocked(listAuthenticationMethodTypes).mockResolvedValue({ authMethodTypes: [] } as any);
+
+    const result = (await sendVerification({ userId: "cust-1", code: "123456", isInvite: false, setup })) as any;
+
+    expect(result.redirect).toContain(path);
+    expect(new URLSearchParams(result.redirect.split("?")[1]).get("userId")).toBe("cust-1");
+    expect(setUserVerificationCheckCookie).toHaveBeenCalledWith("cust-1", expect.any(String));
+    expect(zitadel.addOTPEmail).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ["password", [AuthenticationMethodType.OTP_EMAIL]],
+    ["constructor", []],
+    ["//evil.example", []],
+  ])("the choice %s is ignored with the methods %j", async (setup, authMethodTypes) => {
+    const zitadel = await import("@/lib/server/zitadel");
+    vi.mocked(listAuthenticationMethodTypes).mockResolvedValue({ authMethodTypes } as any);
+    vi.mocked(zitadel.addOTPEmail).mockResolvedValue({} as any);
+
+    const result = (await sendVerification({ userId: "cust-1", code: "123456", isInvite: false, setup })) as any;
+
+    expect(result.redirect).toMatch(/^\/otp\/email\?/);
+  });
+
   test("staff (not OTP-first) without a primary method still go to the authenticator set-up", async () => {
     const zitadel = await import("@/lib/server/zitadel");
     vi.mocked(getUserByID).mockResolvedValue({ user: { ...customer, details: { resourceOwner: "internal" } } } as any);
@@ -509,6 +573,14 @@ describe("resendVerification limits (AZDIGI)", () => {
     expect(createInviteCode).toHaveBeenCalledTimes(2);
   });
 
+  test("a mail asked for again keeps the choice made at registration, and nothing else the browser sends", async () => {
+    const link = () => vi.mocked(zitadelSendEmailCode).mock.lastCall![0].urlTemplate;
+    await resendVerification({ userId: "u3", isInvite: false, setup: "password" });
+    expect(link()).toMatch(/&organization=\{\{\.OrgID\}\}&setup=password$/);
+    await resendVerification({ userId: "u4", isInvite: false, setup: "{{.Code}}" });
+    expect(link()).toMatch(/&organization=\{\{\.OrgID\}\}$/);
+  });
+
   test("the minute is shared with the automatic send that led to /verify", async () => {
     const { claimVerifyPageSend } = await import("@/lib/azdigi/rate-limit");
     expect(claimVerifyPageSend("u2", "email")).toBe(true);
@@ -527,5 +599,65 @@ describe("resendVerification limits (AZDIGI)", () => {
     // another client is not affected
     vi.mocked(headers).mockResolvedValue(fromIp("198.51.100.9") as any);
     expect(await resendVerification({ userId: "victim-20", isInvite: true })).not.toHaveProperty("error");
+  });
+});
+
+describe("sendVerification limits (AZDIGI)", () => {
+  const from = (ip: string | undefined) =>
+    vi.mocked(headers).mockResolvedValue(new Headers(ip ? { "cf-connecting-ip": ip } : {}) as any);
+  const attempt = (userId: string, isInvite = false) =>
+    sendVerification({ userId, code: "WRONG1", isInvite }).then((r) => (r as { error?: string }).error);
+  const refused = "tooManyCodeAttempts";
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetLimiters();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-29T03:00:00Z"));
+    from("203.0.113.7");
+    vi.mocked(getUserByID).mockRejectedValue(new Error("not readable"));
+    vi.mocked(verifyEmail).mockRejectedValue(new Error("wrong code"));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  test.each([false, true])(
+    "one client gets ten attempts per account, then nothing reaches Zitadel (invite: %s)",
+    async (invite) => {
+      for (let i = 0; i < 10; i++) expect(await attempt("u1", invite)).not.toBe(refused);
+      expect(invite ? getUserByID : verifyEmail).toHaveBeenCalledTimes(10);
+      vi.clearAllMocks();
+      const history = vi.fn();
+      vi.stubGlobal("fetch", history);
+      expect(await attempt("u1", invite)).toBe(refused);
+      for (const call of [verifyAddress, getUserByID, verifyEmail, verifyInviteCode, history]) {
+        expect(call).not.toHaveBeenCalled();
+      }
+      vi.unstubAllGlobals();
+
+      vi.setSystemTime(new Date("2026-12-29T03:10:01Z"));
+      expect(await attempt("u1", invite)).not.toBe(refused);
+    },
+  );
+
+  test("somebody else's attempts do not keep the owner out", async () => {
+    for (let i = 0; i < 12; i++) await attempt("u1");
+    expect(await attempt("u1")).toBe(refused);
+    from("198.51.100.9");
+    expect(await attempt("u1")).not.toBe(refused);
+  });
+
+  test("an office behind one address: twenty people who mistype the code four times each", async () => {
+    for (let person = 0; person < 20; person++) {
+      for (let i = 0; i < 5; i++) expect(await attempt(`person-${person}`)).not.toBe(refused);
+    }
+    // the budget of the address itself: one client cannot go through many accounts
+    expect(await attempt("person-20")).toBe(refused);
+  });
+
+  test("without a usable client address nobody is refused for what others did", async () => {
+    from(undefined);
+    for (let i = 0; i < 120; i++) expect(await attempt("u1")).not.toBe(refused);
   });
 });

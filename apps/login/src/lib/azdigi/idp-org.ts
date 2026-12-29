@@ -1,7 +1,8 @@
 import "server-only";
 
 import { registrationOrgId } from "@/lib/azdigi/org-lookup";
-import { getLoginSettings, listUsers, ServiceConfig } from "@/lib/server/zitadel";
+import { getLoginSettings, ServiceConfig } from "@/lib/server/zitadel";
+import { addressIsTaken } from "./account-lookup";
 
 /**
  * The organisation an external sign-in (Google) may link to or create accounts in (#83).
@@ -28,9 +29,9 @@ export type IdpCreationRefusal = "email_unverified" | "email_taken";
  *
  * - The provider did not verify the address: auto-linking skips such identities, so creating an account would give
  *   an unproven address its own account (and a second account for an existing customer).
- * - An account with the address already exists in the target org: auto-linking skipped it (ambiguous match, or the
- *   provider's address unverified), and a second account with the same address breaks the email-code sign-in, which
- *   looks the user up by address.
+ * - An account of the target org has verified the address, and auto-linking skipped it (several have). Copies nobody has
+ *   verified do not count, as in the registration: anybody can put an address on their account, and the new account,
+ *   verified, is then the one the address leads to.
  */
 export async function idpCreationRefusal({
   serviceConfig,
@@ -46,6 +47,5 @@ export async function idpCreationRefusal({
   if (!email || !emailVerified) {
     return "email_unverified";
   }
-  const existing = await listUsers({ serviceConfig, email, organizationId });
-  return existing.result?.length ? "email_taken" : null;
+  return (await addressIsTaken(serviceConfig, email, organizationId)) ? "email_taken" : null;
 }

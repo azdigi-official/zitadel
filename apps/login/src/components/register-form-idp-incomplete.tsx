@@ -70,7 +70,6 @@ export function RegisterFormIDPIncomplete({
     try {
       const response = await registerUserAndLinkToIDP({
         idpUserName: idpUserName ? idpUserName : values.username,
-        email: values.email.trim(),
         firstName: values.firstname,
         lastName: values.lastname,
         organization: organization,
@@ -141,12 +140,9 @@ export function RegisterFormIDPIncomplete({
             <TextInput
               type="email"
               autoComplete="email"
-              required
-              {...register("email", {
-                required: t("required.email"),
-                setValueAs: (value: string) => value.trim(),
-                validate: (value) => !/\s/.test(value.trim()) || tLoginname("errors.whitespace"),
-              })}
+              // AZDIGI: shown for information, the server takes the address from the identity provider
+              readOnly
+              {...register("email")}
               label={t("labels.email")}
               error={errors.email?.message as string}
               data-testid="email-text-input"

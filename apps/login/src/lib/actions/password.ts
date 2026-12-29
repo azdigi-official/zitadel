@@ -1,9 +1,19 @@
 "use server";
 
 import { completeFlowOrGetUrl } from "@/lib/actions/flow";
-import { hidingUnknownAccounts, withMinimumDuration, withMinimumDurationWhen } from "@/lib/azdigi/decoy";
+import { accountChosenHere } from "@/lib/azdigi/account-lookup";
+import { clientIpFromHeaders } from "@/lib/azdigi/client-ip";
+import { refuseCodeAttempt } from "@/lib/azdigi/code-attempts";
+import {
+  hidingUnknownAccounts,
+  hidingUnknownAccountsInSearch,
+  withMinimumDuration,
+  withMinimumDurationWhen,
+} from "@/lib/azdigi/decoy";
 import { estimateUnlockAt, orgKindFromSettings } from "@/lib/azdigi/lockout";
 import { isOtpFirstOrg } from "@/lib/azdigi/org-lookup";
+import { claimResetMail, claimResetMailTo } from "@/lib/azdigi/rate-limit";
+import { hasVerifiedAddress } from "@/lib/azdigi/verified-address";
 import { equalsIgnoreCase } from "@/lib/server/auth-utils";
 import { getSessionCookieById, getSessionCookieByLoginName } from "@/lib/server/cookies";
 import { isClassifiedError } from "@/lib/server/grpc/interceptors/error-classification";
@@ -48,13 +58,25 @@ type ResetPasswordCommand = {
   requestId?: string;
 };
 
-/** AZDIGI: a minimum duration so a fast "unknown" answer (or upstream's 2 s sleep) does not stand out. */
+/**
+ * AZDIGI: a minimum duration for every answer, so a name nobody has does not stand out. It replaces upstream's 2 s sleep for
+ * such names, which came on top of the lookups and made them slower than an account.
+ */
 export async function resetPassword(command: ResetPasswordCommand) {
   return withMinimumDuration(() => resetPasswordNow(command), 2000, 500);
 }
 
 async function resetPasswordNow(command: ResetPasswordCommand) {
   const _headers = await headers();
+
+  // AZDIGI: a published action that mails before sign-in, and every new code voids the one before. Refused by the typed
+  // name, before the lookup: an account and a name nobody has get the same answer.
+  const mail = claimResetMail(clientIpFromHeaders(_headers), command.loginName);
+  if (!mail.allowed) {
+    const tCode = await getTranslations("verify.errors");
+    return { error: tCode("tooManyCodeRequests", { minutes: Math.max(1, Math.ceil(mail.retryAfterMs / 60000)) }) };
+  }
+
   const { serviceConfig } = getServiceConfig(_headers);
 
   const t = await getTranslations("password");
@@ -62,11 +84,12 @@ async function resetPasswordNow(command: ResetPasswordCommand) {
   // Get the original host that the user sees with protocol
   const hostWithProtocol = await getPublicHostWithProtocol(_headers);
 
-  // AZDIGI: the OTP-first organisation answers like ignoreUnknownUsernames (decoy.ts hidingUnknownAccounts)
-  const loginSettings = await hidingUnknownAccounts(
+  // AZDIGI: customers' organisations hide who has an account (decoy.ts)
+  const settingsOf = command.organization ?? command.defaultOrganization;
+  const loginSettings = await hidingUnknownAccountsInSearch(
     serviceConfig,
-    await getLoginSettings({ serviceConfig, organization: command.organization ?? command.defaultOrganization }),
-    command.organization ?? command.defaultOrganization,
+    await getLoginSettings({ serviceConfig, organization: settingsOf }),
+    { searched: command.organization, settingsOf },
   );
 
   if (!loginSettings) {
@@ -77,12 +100,16 @@ async function resetPasswordNow(command: ResetPasswordCommand) {
     return { error: t("errors.passwordResetNotAllowed") };
   }
 
-  const searchResult = await searchUsers({
-    serviceConfig,
-    searchValue: command.loginName,
-    organizationId: command.organization,
-    loginSettings,
-  });
+  // AZDIGI: the account this browser is signing in to, before a search that may not find its login name again
+  const chosen = await accountChosenHere(serviceConfig, command.loginName, command.organization);
+  const searchResult = chosen
+    ? { result: [chosen] }
+    : await searchUsers({
+        serviceConfig,
+        searchValue: command.loginName,
+        organizationId: command.organization,
+        loginSettings,
+      });
 
   if (
     !searchResult ||
@@ -91,8 +118,7 @@ async function resetPasswordNow(command: ResetPasswordCommand) {
     searchResult.result.length !== 1 ||
     !searchResult.result[0].userId
   ) {
-    if (loginSettings?.ignoreUnknownUsernames) {
-      await new Promise((resolve) => setTimeout(resolve, 2000));
+    if (loginSettings.ignoreUnknownUsernames) {
       return {};
     }
     return { error: t("errors.couldNotSendResetLink") };
@@ -109,7 +135,6 @@ async function resetPasswordNow(command: ResetPasswordCommand) {
   if (userLoginSettings?.disableLoginWithEmail && userLoginSettings?.disableLoginWithPhone) {
     if (!equalsIgnoreCase(user.preferredLoginName, command.loginName)) {
       if (userLoginSettings?.ignoreUnknownUsernames) {
-        await new Promise((resolve) => setTimeout(resolve, 2000));
         return {};
       }
       return { error: t("errors.couldNotSendResetLink") };
@@ -120,7 +145,6 @@ async function resetPasswordNow(command: ResetPasswordCommand) {
       !equalsIgnoreCase(humanUser?.phone?.phone, command.loginName)
     ) {
       if (userLoginSettings?.ignoreUnknownUsernames) {
-        await new Promise((resolve) => setTimeout(resolve, 2000));
         return {};
       }
       return { error: t("errors.couldNotSendResetLink") };
@@ -131,7 +155,6 @@ async function resetPasswordNow(command: ResetPasswordCommand) {
       !equalsIgnoreCase(humanUser?.email?.email, command.loginName)
     ) {
       if (userLoginSettings?.ignoreUnknownUsernames) {
-        await new Promise((resolve) => setTimeout(resolve, 2000));
         return {};
       }
       return { error: t("errors.couldNotSendResetLink") };
@@ -141,13 +164,31 @@ async function resetPasswordNow(command: ResetPasswordCommand) {
   const userId = user.userId;
   const basePath = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
 
-  return passwordReset({
+  // AZDIGI: a mail went out within the last minute, asked for under another name of the account. Saying so would tell
+  // that the name exists; the code in that mail stays good.
+  if (!claimResetMailTo(userId)) {
+    logger.info("password reset mail not repeated", { userId });
+    return {};
+  }
+
+  // AZDIGI: never Zitadel's own answer, which names the organisation of an account that exists
+  const sent = await passwordReset({
     serviceConfig,
     userId,
     urlTemplate:
       `${hostWithProtocol}${basePath}/password/set?code={{.Code}}&userId={{.UserID}}&organization={{.OrgID}}` +
       (command.requestId ? `&requestId=${command.requestId}` : ""),
-  });
+  }).then(
+    () => true,
+    (error: unknown) => {
+      logger.error("could not send the password reset mail", { userId, error: String(error) });
+      return false;
+    },
+  );
+
+  return sent || loginSettings.ignoreUnknownUsernames || userLoginSettings?.ignoreUnknownUsernames
+    ? {}
+    : { error: t("errors.couldNotSendResetLink") };
 }
 
 export type UpdateSessionCommand = {
@@ -460,7 +501,13 @@ async function sendPasswordNow(command: UpdateSessionCommand): Promise<SendPassw
   }
 
   // check to see if user was verified
-  const emailVerificationCheck = await checkEmailVerification(session, humanUser, command.organization, command.requestId);
+  const emailVerificationCheck = await checkEmailVerification(
+    session,
+    humanUser,
+    command.organization,
+    command.requestId,
+    serviceConfig,
+  );
 
   if (emailVerificationCheck?.redirect) {
     return emailVerificationCheck;
@@ -543,6 +590,11 @@ async function sendPasswordNow(command: UpdateSessionCommand): Promise<SendPassw
 // this function lets users with code set a password or users with valid User Verification Check
 export async function changePassword(command: { code?: string; userId: string; password: string; organization?: string }) {
   const _headers = await headers();
+  // AZDIGI: a new password the policy refuses costs an attempt too; the form checks the policy before it sends
+  const refused = command.code ? await refuseCodeAttempt("password", _headers, command.userId) : undefined;
+  if (refused) {
+    return refused;
+  }
   const { serviceConfig } = getServiceConfig(_headers);
   const t = await getTranslations("password");
 
@@ -577,6 +629,12 @@ export async function changePassword(command: { code?: string; userId: string; p
     const hasValidUserVerificationCheck = await checkUserVerification(user.userId);
 
     if (!hasValidUserVerificationCheck) {
+      return { error: t("errors.verificationRequired") };
+    }
+
+    // AZDIGI: the first password needs a verified address (lib/azdigi/verified-address.ts). The answer is the one
+    // above, so it says nothing about the account.
+    if (!(await hasVerifiedAddress(serviceConfig, userId))) {
       return { error: t("errors.verificationRequired") };
     }
   }

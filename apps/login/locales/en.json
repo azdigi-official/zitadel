@@ -214,7 +214,8 @@
       "orgResolutionFailed": "Could not determine organization for registration",
       "sessionCreationFailed": "Could not create session or determine redirect",
       "unknownError": "An unknown error occurred",
-      "accountLocked": "This account is temporarily locked. Try again in a few minutes or contact support."
+      "accountLocked": "This account is temporarily locked. Try again in a few minutes or contact support.",
+      "accountNotCreated": "We could not create an account with this sign-in. Try again in a few minutes. If it still does not work, contact support."
     }
   },
   "ldap": {
@@ -442,6 +443,7 @@
       "noCodeReceived": "Didn't receive a code?",
       "resendCode": "Resend code",
       "codeSent": "A new code has just been sent to your email address.",
+      "googleNote": "Google does not run this mailbox, so please confirm once that the address is yours. After that, Google alone signs you in.",
       "submit": "Continue",
       "labels": {
         "code": "Code"
@@ -455,6 +457,8 @@
       "couldNotVerifyUser": "Could not verify user",
       "couldNotVerifyInvite": "Could not verify invite",
       "couldNotVerifyEmail": "Could not verify email",
+      "tryAgainLater": "We can't verify the address right now. Try again in a few minutes.",
+      "verificationUnfinished": "The verification could not be completed. Request a new code and try again.",
       "couldNotVerify": "Could not verify",
       "couldNotLoadUser": "Could not load user",
       "couldNotLoadAuthenticators": "Could not load possible authenticators",

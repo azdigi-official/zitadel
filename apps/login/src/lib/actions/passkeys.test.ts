@@ -32,6 +32,8 @@ vi.mock("@/lib/server/zitadel", () => ({
   getLoginSettings: vi.fn(),
   getSession: vi.fn(),
   getUserByID: vi.fn(),
+  getUserMetadata: vi.fn(),
+  listUserMetadataKeys: vi.fn(async () => []),
   listUsers: vi.fn(),
   createPasskeyRegistrationLink: vi.fn(),
   registerPasskey: vi.fn(),
@@ -68,6 +70,12 @@ vi.mock("@/lib/actions/flow", () => ({
 vi.mock("next-intl/server", () => ({
   getTranslations: vi.fn(() => (key: string) => key),
 }));
+
+/** AZDIGI: nothing is added to an account whose address is not verified */
+const verifiedUser = (preferredLoginName: string) =>
+  ({
+    user: { preferredLoginName, type: { case: "human", value: { email: { email: preferredLoginName, isVerified: true } } } },
+  }) as any;
 
 describe("sendPasskey", () => {
   let mockHeaders: any;
@@ -539,7 +547,8 @@ describe("registerPasskeyLink", () => {
     mockGetServiceConfig.mockReturnValue({ serviceConfig: { baseUrl: "https://example.com" } });
     mockGetPublicHost.mockReturnValue("test.com");
 
-    const { getLoginSettings } = await import("@/lib/server/zitadel");
+    const { getLoginSettings, getUserByID } = await import("@/lib/server/zitadel");
+    vi.mocked(getUserByID).mockResolvedValue(verifiedUser("max@zitadel.com"));
     vi.mocked(getLoginSettings).mockResolvedValue({
       forceMfa: false,
       passkeysType: PasskeysType.ALLOWED,
@@ -822,6 +831,7 @@ describe("passkey enrolment past the forced second factor (AZDIGI)", () => {
     vi.mocked(getServiceConfig).mockReturnValue({ serviceConfig: { baseUrl: "https://example.com" } } as any);
     vi.mocked(getPublicHost).mockReturnValue("test.com");
     vi.mocked(cookies.getSessionCookieById).mockResolvedValue({ id: "session-1", token: "t" } as any);
+    vi.mocked(zitadel.getUserByID).mockResolvedValue(verifiedUser("staff@example.com"));
     vi.mocked(zitadel.getSession).mockResolvedValue(staffSession as any);
     // staff: MFA forced, and this member already set up an authenticator app
     vi.mocked(zitadel.getLoginSettings).mockResolvedValue({
@@ -866,7 +876,7 @@ describe("passkey enrolment past the forced second factor (AZDIGI)", () => {
   test("a code-started registration can only be finished by the browser that started it", async () => {
     const zitadel = await import("@/lib/server/zitadel");
     const proof = await import("@/lib/azdigi/passkey-registration-proof");
-    vi.mocked(zitadel.getUserByID).mockResolvedValue({ user: { preferredLoginName: "new@example.com" } } as any);
+    vi.mocked(zitadel.getUserByID).mockResolvedValue(verifiedUser("new@example.com"));
 
     vi.mocked(proof.wasStartedWithCode).mockResolvedValue(false);
     expect(
@@ -883,11 +893,27 @@ describe("passkey enrolment past the forced second factor (AZDIGI)", () => {
     ).resolves.toMatchObject({ loginName: "new@example.com" });
   });
 
+  test("the emailed registration code adds no passkey to an account whose address is not verified", async () => {
+    const zitadel = await import("@/lib/server/zitadel");
+    const sessionCookie = await import("@/lib/server/session-cookie");
+    vi.mocked(zitadel.getUserByID).mockResolvedValue({
+      user: {
+        preferredLoginName: "new@example.com",
+        type: { case: "human", value: { email: { email: "new@example.com", isVerified: false } } },
+      },
+    } as any);
+    vi.mocked(sessionCookie.createSessionAndUpdateCookie).mockResolvedValue({ session: { id: "s2" } } as any);
+    vi.mocked(zitadel.registerPasskey).mockResolvedValue({ passkeyId: "p9" } as any);
+
+    expect(await registerPasskeyLink({ userId: "u1", code: "v", codeId: "c" })).toEqual({ error: ENROLMENT_REFUSED });
+    expect(zitadel.registerPasskey).not.toHaveBeenCalled();
+  });
+
   test("a registration started with the emailed code remembers this browser", async () => {
     const zitadel = await import("@/lib/server/zitadel");
     const proof = await import("@/lib/azdigi/passkey-registration-proof");
     const sessionCookie = await import("@/lib/server/session-cookie");
-    vi.mocked(zitadel.getUserByID).mockResolvedValue({ user: { preferredLoginName: "new@example.com" } } as any);
+    vi.mocked(zitadel.getUserByID).mockResolvedValue(verifiedUser("new@example.com"));
     vi.mocked(sessionCookie.createSessionAndUpdateCookie).mockResolvedValue({ session: { id: "s2" } } as any);
     vi.mocked(zitadel.registerPasskey).mockResolvedValue({ passkeyId: "p9" } as any);
 
@@ -913,6 +939,7 @@ describe("verifyPasskeyRegistration", () => {
     vi.mocked(getSessionCookieById).mockResolvedValue({ id: "session-123", token: "token" } as any);
     vi.mocked(zitadel.getLoginSettings).mockResolvedValue({ passkeysType: PasskeysType.ALLOWED, secondFactors: [] });
     vi.mocked(zitadel.verifyPasskeyRegistration).mockResolvedValue({ details: {} });
+    vi.mocked(zitadel.getUserByID).mockResolvedValue(verifiedUser("max@zitadel.com"));
   });
 
   const passwordSession = (extraFactors: object = {}) => ({
@@ -978,7 +1005,7 @@ describe("verifyPasskeyRegistration", () => {
     // AZDIGI: the code flow is finished only by the browser that started it with the code
     const proof = await import("@/lib/azdigi/passkey-registration-proof");
     vi.mocked(proof.wasStartedWithCode).mockResolvedValue(true);
-    vi.mocked(zitadel.getUserByID).mockResolvedValue({ user: { preferredLoginName: "max@zitadel.com" } });
+    vi.mocked(zitadel.getUserByID).mockResolvedValue(verifiedUser("max@zitadel.com"));
 
     const result = await verifyPasskeyRegistration({
       passkeyId: "passkey-1",
