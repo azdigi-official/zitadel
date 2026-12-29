@@ -45,7 +45,7 @@ export function DeviceCodeForm({ userCode }: { userCode?: string }) {
       });
 
     if (!response || !response.deviceAuthorizationRequest?.id) {
-      setError("Could not continue the request");
+      setError((response && "error" in response && response.error) || "Could not continue the request");
       return;
     }
 

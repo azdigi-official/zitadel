@@ -105,3 +105,19 @@ export async function hidingUnknownAccounts(
   }
   return { ...settings, ignoreUnknownUsernames: true } as LoginSettings;
 }
+
+/**
+ * The same for a step that looks a name up itself. Without an organisation in the request everybody is searched, also
+ * the customers, whatever the settings the step falls back to say: a name nobody has must not stand out there either.
+ */
+export async function hidingUnknownAccountsInSearch(
+  serviceConfig: ServiceConfig,
+  settings: LoginSettings | undefined,
+  { searched, settingsOf }: { searched: string | undefined; settingsOf: string | undefined },
+): Promise<LoginSettings | undefined> {
+  const hiding = await hidingUnknownAccounts(serviceConfig, settings, settingsOf);
+  if (!hiding || hiding.ignoreUnknownUsernames || searched || !(await resolveOtpFirstOrgIds(serviceConfig)).size) {
+    return hiding;
+  }
+  return { ...hiding, ignoreUnknownUsernames: true } as LoginSettings;
+}

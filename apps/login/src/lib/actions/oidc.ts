@@ -1,5 +1,6 @@
 "use server";
 
+import { refuseCodeAttempt } from "@/lib/azdigi/code-attempts";
 import { getAllSessions } from "@/lib/server/cookies";
 import { setDeviceCodeCheckCookie } from "@/lib/server/device-code-check";
 import { createLogger } from "@/lib/server/logger";
@@ -33,6 +34,11 @@ async function hasLiveSession(serviceConfig: ServiceConfig): Promise<boolean> {
 
 export async function getDeviceAuthorizationRequest(userCode: string) {
   const _headers = await headers();
+  // AZDIGI: Zitadel does not limit guesses of the code another person's device shows
+  const refused = await refuseCodeAttempt("device", _headers);
+  if (refused) {
+    return { deviceAuthorizationRequest: undefined, nextUrl: undefined, ...refused };
+  }
   const { serviceConfig } = getServiceConfig(_headers);
 
   const { deviceAuthorizationRequest } = await zitadelGetDeviceAuthorizationRequest({ serviceConfig, userCode });

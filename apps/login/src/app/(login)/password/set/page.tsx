@@ -3,6 +3,7 @@ import { DynamicTheme } from "@/components/dynamic-theme";
 import { SetPasswordForm } from "@/components/set-password-form";
 import { Translated } from "@/components/translated";
 import { UserAvatar } from "@/components/user-avatar";
+import { hidingUnknownAccountsInSearch } from "@/lib/azdigi/decoy";
 import { UNKNOWN_USER_ID } from "@/lib/constants";
 import { getServiceConfig } from "@/lib/server/service-url";
 import { loadMostRecentSession } from "@/lib/server/session";
@@ -61,10 +62,13 @@ export default async function Page(props: { searchParams: Promise<Record<string 
     organization: organization ?? session?.factors?.user?.organizationId ?? defaultOrganization,
   });
 
-  const loginSettings = await getLoginSettings({
+  // AZDIGI: customers land here after asking for a reset mail; a name nobody has has to get the same form (decoy.ts)
+  const settingsOf = organization ?? session?.factors?.user?.organizationId ?? defaultOrganization;
+  const loginSettings = await hidingUnknownAccountsInSearch(
     serviceConfig,
-    organization: organization ?? session?.factors?.user?.organizationId ?? defaultOrganization,
-  });
+    await getLoginSettings({ serviceConfig, organization: settingsOf }),
+    { searched: organization, settingsOf },
+  );
 
   if (!loginSettings) {
     return (

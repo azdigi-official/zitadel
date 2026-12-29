@@ -211,6 +211,7 @@ describe("the owner's way in while a stranger holds the login name", () => {
     await resetPassword({ loginName: ADDRESS, organization: CUSTOMERS });
     expect(world.zitadel.mails).toEqual([]);
     const mine = owner();
+    resetLimiters(); // a minute later
     await resetPassword({ loginName: ADDRESS, organization: CUSTOMERS });
     expect(world.zitadel.mails.map((m) => m.userId)).toEqual([mine.id]);
   });

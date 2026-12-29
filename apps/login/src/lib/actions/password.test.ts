@@ -1,4 +1,5 @@
 import { changePassword, checkSessionAndSetPassword, resetPassword, sendPassword } from "@/lib/actions/password";
+import { resetLimiters } from "@/lib/azdigi/rate-limit";
 import { ClassifiedConnectError } from "@/lib/server/grpc/interceptors/error-classification";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { AuthenticationMethodType } from "@zitadel/proto/zitadel/user/v2/user_service_pb";
@@ -8,6 +9,7 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 // AZDIGI: decoy timing and the OTP-first allow-list are tested in lib/azdigi; keep them out of the stock cases
 vi.mock("@/lib/azdigi/decoy", () => ({
   hidingUnknownAccounts: async (_cfg: unknown, settings: unknown) => settings,
+  hidingUnknownAccountsInSearch: async (_cfg: unknown, settings: unknown) => settings,
   withMinimumDuration: (run: () => Promise<unknown>) => run(),
   withMinimumDurationWhen: (run: () => Promise<unknown>) => run(),
 }));
@@ -44,6 +46,7 @@ vi.mock("@/lib/server/zitadel", () => ({
   passwordReset: vi.fn(),
   getUserByID: vi.fn(),
   getUserMetadata: vi.fn(),
+  listUserMetadataKeys: vi.fn(async () => []),
   setUserPassword: vi.fn(),
   getPasswordExpirySettings: vi.fn(),
   searchUsers: vi.fn(),
@@ -625,6 +628,7 @@ describe("resetPassword", () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    resetLimiters();
 
     const { headers } = await import("next/headers");
     const { getTranslations } = await import("next-intl/server");
